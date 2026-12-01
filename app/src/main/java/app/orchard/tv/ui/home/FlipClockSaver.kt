@@ -5,7 +5,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
@@ -41,6 +40,7 @@ fun FlipClockSaver(now: LocalDateTime) {
             WeatherKind.Fog -> R.string.weather_fog
             WeatherKind.Rain -> R.string.weather_rain
             WeatherKind.Snow -> R.string.weather_snow
+            WeatherKind.Unknown -> R.string.weather_unknown
             WeatherKind.Thunder -> R.string.weather_thunder
         }
         listOfNotNull(Weather.place, "${reading.celsius}°", stringResource(condition)).joinToString(" · ")
@@ -75,7 +75,7 @@ internal class FlipClockView(
     private val digits = Array(10) { it.toString() }
     private val sizes = FloatArray(10)
     // Android 5.x HWUI can drop these large glyphs when they cannot fit in its text atlas.
-    private val digitPaths = if (outlineLargeDigits) Array(10) { Path() } else null
+    private val legacyDigits = if (outlineLargeDigits) LegacyFlipClockDigits(context, digitTypeface, true) else null
     private val offsets = FloatArray(10)
     private var measuredWidth = -1f
     private var measuredHeight = -1f
@@ -169,7 +169,8 @@ internal class FlipClockView(
         val digitHalfHeight = cardSize * 1.17f * 0.45f
         val top = (digitCenterY - digitHalfHeight).coerceAtLeast(0f)
         val bottom = digitCenterY + digitHalfHeight
-        measureDigits(digitWidth, bottom - top)
+        if (legacyDigits != null) legacyDigits.prepare(digitWidth, bottom - top, canvas.isHardwareAccelerated)
+        else measureDigits(digitWidth, bottom - top)
         var x = (w - clockWidth) * 0.5f
         for (index in 0..3) {
             digitBounds.set(x, top, x + digitWidth, bottom)
@@ -246,21 +247,16 @@ internal class FlipClockView(
     }
 
     private fun drawGlyph(canvas: Canvas, card: RectF, digit: Char) {
+        if (legacyDigits != null) {
+            legacyDigits.draw(canvas, card, digit)
+            return
+        }
         val index = digit - '0'
         paint.color = Color.rgb(244, 244, 244)
-        val path = digitPaths?.get(index)
-        val baseline = card.centerY() + offsets[index]
-        if (path != null) {
-            canvas.save()
-            canvas.translate(card.centerX(), baseline)
-            canvas.drawPath(path, paint)
-            canvas.restore()
-        } else {
-            paint.typeface = digitTypeface
-            paint.textAlign = Paint.Align.CENTER
-            paint.textSize = sizes[index]
-            canvas.drawText(digits[index], card.centerX(), baseline, paint)
-        }
+        paint.typeface = digitTypeface
+        paint.textAlign = Paint.Align.CENTER
+        paint.textSize = sizes[index]
+        canvas.drawText(digits[index], card.centerX(), card.centerY() + offsets[index], paint)
     }
 
     private fun measureDigits(width: Float, height: Float) {
@@ -275,11 +271,6 @@ internal class FlipClockView(
             sizes[index] = paint.textSize
             paint.getFontMetrics(metrics)
             offsets[index] = -(metrics.ascent + metrics.descent) * 0.5f
-            digitPaths?.get(index)?.let { path ->
-                path.reset()
-                val glyph = digits[index]
-                paint.getTextPath(glyph, 0, glyph.length, -paint.measureText(glyph) * 0.5f, 0f, path)
-            }
         }
     }
 }

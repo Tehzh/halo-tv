@@ -1,5 +1,6 @@
 package app.orchard.tv.lite
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -27,6 +28,8 @@ object Ui {
         private set
     /** The screen's height in canvas units: 540 on 16:9, more on a 4:3 box. */
     val canvasH get() = screenH / u
+    internal var needsSoftwareClockDigits = false
+        private set
 
     private lateinit var assets: android.content.res.AssetManager
 
@@ -41,6 +44,10 @@ object Ui {
         screenH = minOf(dm.widthPixels, dm.heightPixels)
         u = screenW / 960f
         assets = context.assets
+        needsSoftwareClockDigits = runCatching {
+            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            (manager.deviceConfigurationInfo.reqGlEsVersion ushr 16) in 1..2
+        }.getOrDefault(false)
     }
 
     fun px(v: Float): Float = v * u

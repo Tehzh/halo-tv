@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RotationPolicyTest {
+    @Test fun timerSleepsUntilTheFirstActiveDeadline() {
+        assertNull(nextRotationDelay(100, null, 0))
+        assertEquals(12L, nextRotationDelay(100, 200, 112))
+        assertEquals(0L, nextRotationDelay(100, 75, null))
+    }
+
     @Test fun disabledNeverRotates() {
         assertFalse(rotationDue(0, 1, 100, returnedHome = true, applyNow = true))
     }

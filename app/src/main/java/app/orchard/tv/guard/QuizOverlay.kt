@@ -9,6 +9,7 @@ import android.view.View
 import android.view.WindowManager
 import app.orchard.tv.settings.KidsLock
 import app.orchard.tv.settings.Restricted
+import app.orchard.tv.system.DirectionalKeyFilter
 import app.orchard.tv.ui.home.QuizPanel
 
 /** Focusable service window: the video app's task is never replaced by the Home task. */
@@ -18,7 +19,6 @@ internal object QuizOverlay {
     private var owner: Context? = null
     private var requestedAt = 0L
     private var currentRoute = ""
-    private var pausedPlayback: QuizPlayback? = null
     val visible get() = root?.isAttachedToWindow == true
 
     fun dismiss(onlyOwner: Context? = null) {
@@ -29,7 +29,6 @@ internal object QuizOverlay {
         wm = null
         owner = null
         currentRoute = ""
-        pausedPlayback = null
         view?.let { runCatching { manager?.removeViewImmediate(it) } }
     }
 
@@ -49,23 +48,17 @@ internal object QuizOverlay {
         if (!accessibility && !allowed(context)) return "application_overlay_not_granted"
         return runCatching {
             val manager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            val foreground = KidsWatch.quizForegroundPackage(context)
             val panel = QuizPanel(context, onPassed = { reward ->
-                val canResume = Restricted.completeQuiz(reward)
-                val playback = pausedPlayback.takeIf { canResume }
-                val view = root
+                Restricted.completeQuiz(reward)
                 dismiss()
-                if (playback != null && view?.isAttachedToWindow == false && GuardHealth.listenerAllowed(context)) {
-                    playback.resume(KidsWatch.quizForegroundPackage(context))
-                }
                 KidsWatch.poke()
             }, onParent = {
                 showParentPin {
-                    Restricted.turnOff()
+                    Restricted.suspend()
                     dismiss()
                     KidsWatch.poke()
                 }
-            })
+            }, windowDirectionalKeys = DirectionalKeyFilter())
             val type = if (accessibility) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
                 else if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
@@ -77,12 +70,6 @@ internal object QuizOverlay {
             currentRoute = route
             panel.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(v: View) {
-                    // Try before the first draw, once the quiz window is known to have attached.
-                    // A failed overlay must never pause a third-party player.
-                    if (root === panel && quizDue() && foreground != null &&
-                        foreground == KidsWatch.quizForegroundPackage(context)) {
-                        pausedPlayback = QuizPlayback.pause(context, foreground)
-                    }
                     KidsWatch.poke()
                 }
                 override fun onViewDetachedFromWindow(v: View) {
@@ -90,7 +77,6 @@ internal object QuizOverlay {
                         root = null
                         wm = null
                         owner = null
-                        pausedPlayback = null
                         KidsWatch.poke()
                     }
                 }

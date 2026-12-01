@@ -38,8 +38,9 @@ internal class WallpaperReturnGate {
 internal class WallpaperReturnShield(
     context: Context,
     content: View,
-    private val keepPosterUntilFirstFrame: Boolean = false,
+    var keepPosterUntilFirstFrame: Boolean = false,
     private val protectInitialSurface: Boolean = false,
+    private val currentPoster: () -> Bitmap? = { null },
 ) : FrameLayout(context) {
     private val gate = WallpaperReturnGate()
     private val picture = ImageView(context).apply {
@@ -67,10 +68,15 @@ internal class WallpaperReturnShield(
         picture.setImageBitmap(bitmap)
     }
 
+    fun refreshCoveredPoster() {
+        if (gate.covered) currentPoster()?.let(::fallback)
+    }
+
     fun awaitingInitialFrame(): Boolean = initialSurfacePending
 
     fun cover() {
         gate.cover()
+        refreshCoveredPoster()
         expiry?.let(::removeCallbacks)
         picture.animate().cancel()
         if (protectInitialSurface && !initialSurfacePending) picture.setBackgroundColor(Color.TRANSPARENT)
@@ -124,6 +130,12 @@ internal class WallpaperReturnShield(
                     picture.animate().alpha(0f).setDuration(140).withEndAction {
                         if (gate.token() == token && !gate.covered) {
                             picture.visibility = View.INVISIBLE
+                            // Home owns the current poster. A hidden ImageView need not keep
+                            // a previous full-screen frame until the next app is opened.
+                            if (currentPoster() != null) {
+                                frame = null
+                                picture.setImageDrawable(null)
+                            }
                             if (protectInitialSurface) picture.setBackgroundColor(Color.TRANSPARENT)
                         }
                     }.start()
@@ -137,10 +149,14 @@ internal class WallpaperReturnShield(
         val visible = visibility == View.VISIBLE
         if (windowVisible && !visible) cover()
         windowVisible = visible
-        // Some TVs submit the first buffer before making the returning window visible.
-        // Preserve that readiness rather than invalidating its sole first-frame callback.
-        if (visible && gate.frameReady) renderedFrame()
-        if (visible) scheduleExpiry() else expiry?.let(::removeCallbacks)
+        if (visible) {
+            // A frame can catch up while Home's composition is stopped behind another app.
+            // Read the shared poster here, before the returning window's first draw.
+            refreshCoveredPoster()
+            // The decoder may have already submitted its first buffer while hidden.
+            if (gate.frameReady) renderedFrame()
+            scheduleExpiry()
+        } else expiry?.let(::removeCallbacks)
     }
 
     private companion object {

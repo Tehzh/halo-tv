@@ -15,6 +15,7 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
+import app.orchard.tv.R
 import app.orchard.tv.guard.GuardHealth
 import app.orchard.tv.guard.RevivalListener
 import kotlinx.coroutines.channels.awaitClose
@@ -27,9 +28,9 @@ private fun listenerComponent(context: Context) = ComponentName(context, Revival
 
 internal fun islandNotificationAccess(context: Context): Boolean = GuardHealth.listenerAllowed(context)
 
-internal fun observeIslandAccess(context: Context, onChange: () -> Unit): () -> Unit {
+internal fun observeIslandAccess(context: Context, handler: Handler = Handler(Looper.getMainLooper()), onChange: () -> Unit): () -> Unit {
     val resolver = context.contentResolver
-    val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+    val observer = object : ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) = onChange()
     }
     val registered = runCatching {
@@ -42,27 +43,39 @@ internal data class IslandTrack(
     val controller: MediaController,
     val title: String,
     val revision: Long,
+    val playing: Boolean,
+    val actions: Long,
+    val hasCurrentTitle: Boolean,
 )
+
+internal fun List<IslandTrack>.forIsland(expanded: MediaSession.Token?): IslandTrack? =
+    expanded?.let { token -> firstOrNull { it.controller.sessionToken == token } }
+        ?: firstOrNull { it.playing && it.hasCurrentTitle }
+        ?: firstOrNull { it.hasCurrentTitle && MusicCommand.Play.available(it.actions, it.playing) }
 
 private fun MediaMetadata.trackTitle(): String? =
     (getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf(String::isNotBlank)
         ?: getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.takeIf(String::isNotBlank))?.take(220)
 
-/** Only the selected app's controllers are observed, and only while the island is active. */
-internal fun islandTracks(context: Context, source: String) = callbackFlow<IslandTrack?> {
+/** Observe controllers from the chosen apps in the system's session priority order. */
+internal fun islandTracks(context: Context, sources: Set<String>, callbackHandler: Handler? = null) = callbackFlow<List<IslandTrack>> {
     val sessions = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
     if (sessions == null) {
         close()
         return@callbackFlow
     }
-    val main = Handler(Looper.getMainLooper())
+    val thread = if (callbackHandler == null) android.os.HandlerThread("Halo-island-media").apply { start() } else null
+    val handler = callbackHandler ?: Handler(checkNotNull(thread).looper)
+    fun dispatch(work: () -> Unit) {
+        if (Looper.myLooper() == handler.looper) work() else handler.post(work)
+    }
     val component = listenerComponent(context)
     val observed = LinkedHashMap<MediaSession.Token, IslandSession>()
     var subscribed = false
-    var last: IslandTrack? = null
+    var last = emptyList<IslandTrack>()
 
     fun publish() {
-        val next = observed.values.firstNotNullOfOrNull { it.track() }
+        val next = observed.values.mapNotNull { it.track() }
         if (next != last) {
             last = next
             trySend(next)
@@ -70,7 +83,7 @@ internal fun islandTracks(context: Context, source: String) = callbackFlow<Islan
     }
 
     fun replace(controllers: List<MediaController>) {
-        val selected = controllers.filter { it.packageName == source }
+        val selected = controllers.filter { it.packageName in sources }
         val previous = LinkedHashMap(observed)
         observed.clear()
         selected.forEach { controller ->
@@ -78,7 +91,7 @@ internal fun islandTracks(context: Context, source: String) = callbackFlow<Islan
             val session = previous.remove(token) ?: IslandSession(controller, ::publish) {
                 observed.remove(token)?.dispose()
                 publish()
-            }.takeIf { it.start(main) }
+            }.takeIf { it.start(handler) }
             if (session != null) observed[token] = session
         }
         previous.values.forEach(IslandSession::dispose)
@@ -103,20 +116,24 @@ internal fun islandTracks(context: Context, source: String) = callbackFlow<Islan
         }
         runCatching {
             if (!subscribed) {
-                sessions.addOnActiveSessionsChangedListener(activeChanged, component, main)
+                sessions.addOnActiveSessionsChangedListener(activeChanged, component, handler)
                 subscribed = true
             }
             replace(sessions.getActiveSessions(component))
         }.onFailure { detach() }
     }
 
-    val unobserve = observeIslandAccess(context, ::refresh)
-    try {
+    var unsubscribe: (() -> Unit)? = null
+    dispatch {
+        unsubscribe = observeIslandAccess(context, handler, ::refresh)
         refresh()
-        awaitClose()
-    } finally {
-        unobserve()
-        detach()
+    }
+    awaitClose {
+        dispatch {
+            unsubscribe?.invoke()
+            detach()
+            thread?.quitSafely()
+        }
     }
 }
 
@@ -126,41 +143,67 @@ private class IslandSession(
     private val destroyed: () -> Unit,
 ) : MediaController.Callback() {
     private var active = false
-    private var playing = false
-    private var current: IslandTrack? = null
+    private var state = PlaybackState.STATE_NONE
+    private var actions = 0L
+    private var title: String? = null
+    private var hasCurrentTitle = false
     private var revision = 0L
+    private var artworkKey: String? = null
 
     fun start(handler: Handler): Boolean = runCatching {
         controller.registerCallback(this, handler)
         active = true
-        playing = controller.playbackState?.state == PlaybackState.STATE_PLAYING
-        if (playing) updateMetadata(controller.metadata)
+        val playback = controller.playbackState
+        state = playback?.state ?: PlaybackState.STATE_NONE
+        actions = playback?.actions ?: 0L
+        if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_PAUSED) updateMetadata(controller.metadata)
     }.onFailure { dispose() }.isSuccess
 
     fun dispose() {
         if (active) runCatching { controller.unregisterCallback(this) }
         active = false
-        current = null
+        title = null
     }
 
-    fun track(): IslandTrack? = current
+    fun track(): IslandTrack? {
+        val playing = state == PlaybackState.STATE_PLAYING
+        if (state == PlaybackState.STATE_NONE || state == PlaybackState.STATE_STOPPED || state == PlaybackState.STATE_ERROR) return null
+        // A player may buffer or skip for a moment. Keep its window, but issue no commands then.
+        val supported = if (playing || state == PlaybackState.STATE_PAUSED) actions else 0L
+        return title?.let { IslandTrack(controller, it, revision, playing, supported, hasCurrentTitle) }
+    }
 
     private fun updateMetadata(metadata: MediaMetadata?) {
-        val title = runCatching { metadata?.trackTitle() }.getOrNull()
-        current = title?.let { IslandTrack(controller, it, ++revision) }
+        val next = runCatching { metadata?.trackTitle() }.getOrNull()
+        hasCurrentTitle = next != null
+        if (next != null) {
+            val key = metadata?.let { listOf(MediaMetadata.METADATA_KEY_MEDIA_ID, MediaMetadata.METADATA_KEY_ALBUM,
+                MediaMetadata.METADATA_KEY_ART_URI, MediaMetadata.METADATA_KEY_ALBUM_ART_URI, MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
+                .joinToString("|") { field -> it.getString(field).orEmpty() } }
+            val art = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+            val identity = key.orEmpty() + "|" + (art?.generationId ?: 0)
+            if (next != title || identity != artworkKey) revision++
+            title = next
+            artworkKey = identity
+        }
     }
 
     override fun onPlaybackStateChanged(state: PlaybackState?) {
         if (!active) return
-        val next = state?.state == PlaybackState.STATE_PLAYING
-        if (next == playing) return
-        playing = next
-        updateMetadata(if (playing) runCatching { controller.metadata }.getOrNull() else null)
+        val next = state?.state ?: PlaybackState.STATE_NONE
+        val supported = state?.actions ?: 0L
+        if (this.state == next && actions == supported) return
+        this.state = next
+        actions = supported
+        if (next == PlaybackState.STATE_PLAYING && (!hasCurrentTitle || title == null)) updateMetadata(runCatching { controller.metadata }.getOrNull())
+        if (next == PlaybackState.STATE_STOPPED || next == PlaybackState.STATE_NONE || next == PlaybackState.STATE_ERROR) title = null
         changed()
     }
 
     override fun onMetadataChanged(metadata: MediaMetadata?) {
-        if (active && playing) {
+        if (active && (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_PAUSED || title != null)) {
             updateMetadata(metadata)
             changed()
         }
@@ -170,6 +213,40 @@ private class IslandSession(
         if (active) destroyed()
     }
 }
+
+internal enum class MusicCommand(val action: Long, @androidx.annotation.StringRes val label: Int) {
+    Previous(PlaybackState.ACTION_SKIP_TO_PREVIOUS, R.string.island_media_previous),
+    Pause(PlaybackState.ACTION_PAUSE, R.string.island_media_pause),
+    Play(PlaybackState.ACTION_PLAY, R.string.island_media_play),
+    Next(PlaybackState.ACTION_SKIP_TO_NEXT, R.string.island_media_next);
+
+    fun available(actions: Long, playing: Boolean): Boolean {
+        if ((this == Play && playing) || (this == Pause && !playing)) return false
+        val supported = if (this == Play || this == Pause) action or PlaybackState.ACTION_PLAY_PAUSE else action
+        return actions and supported != 0L
+    }
+}
+
+/** Never send a global media key. A stale action can only target the selected session. */
+internal fun IslandTrack.send(context: Context, source: String, command: MusicCommand): Boolean = runCatching {
+    if (controller.packageName != source || !islandNotificationAccess(context)) return false
+    val state = controller.playbackState ?: return false
+    if (state.state != PlaybackState.STATE_PLAYING && state.state != PlaybackState.STATE_PAUSED) return false
+    if (!command.available(state.actions, state.state == PlaybackState.STATE_PLAYING)) return false
+    if (state.actions and command.action == 0L) {
+        val down = android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        val sent = controller.dispatchMediaButtonEvent(down)
+        return controller.dispatchMediaButtonEvent(android.view.KeyEvent.changeAction(down, android.view.KeyEvent.ACTION_UP)) && sent
+    }
+    val controls = controller.transportControls
+    when (command) {
+        MusicCommand.Previous -> controls.skipToPrevious()
+        MusicCommand.Play -> controls.play()
+        MusicCommand.Pause -> controls.pause()
+        MusicCommand.Next -> controls.skipToNext()
+    }
+    true
+}.getOrDefault(false)
 
 internal fun IslandTrack.art(context: Context, source: String): Bitmap? {
     val cover = runCatching {

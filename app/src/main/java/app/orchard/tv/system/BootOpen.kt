@@ -27,6 +27,44 @@ object BootOpen {
     private const val HOME_BOOT = "home_key_boot"
     private const val HOME_BOOT_ID = "home_key_boot_id"
 
+    // Family startup must work even when no input or boot app was configured.
+    private const val FAMILY_ELAPSED = "family_home_elapsed"
+    private const val FAMILY_BOOT = "family_home_boot"
+    private const val FAMILY_BOOT_ID = "family_home_boot_id"
+    private const val FAMILY_ASLEEP = "family_home_asleep"
+    private const val FAMILY_WAKE = "family_home_wake_pending"
+    private const val FAMILY_COUNT = "family_home_boot_count"
+    private var familyEntryInProcess = -1L
+
+    private fun bootCount(context: Context): Int =
+        if (android.os.Build.VERSION.SDK_INT < 24 || BOOT_ID != null) -1 else runCatching {
+            android.provider.Settings.Global.getInt(context.contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+        }.getOrDefault(-1)
+
+    internal fun familyDue(context: Context): Boolean {
+        if (context.getSystemService<PowerManager>()?.isInteractive == false) return false
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val at = p.getLong(FAMILY_ELAPSED, -1L)
+        if (at < 0 || p.getBoolean(FAMILY_WAKE, false) || sleptSince(p.getLong(FAMILY_ASLEEP, -1L), asleep())) return true
+        if (at == familyEntryInProcess) return false // A wall-clock correction cannot reboot a live process.
+        val previousCount = p.getInt(FAMILY_COUNT, -1)
+        val count = bootCount(context)
+        return if (previousCount >= 0 && count >= 0) count != previousCount
+            else !thisBoot(at, p.getLong(FAMILY_BOOT, 0), p.getString(FAMILY_BOOT_ID, null))
+    }
+
+    internal fun noteFamilyHome(context: Context) {
+        familyEntryInProcess = SystemClock.elapsedRealtime()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            putLong(FAMILY_ELAPSED, familyEntryInProcess)
+            remove(FAMILY_WAKE)
+            putInt(FAMILY_COUNT, bootCount(context))
+            putLong(FAMILY_BOOT, bootStamp())
+            putString(FAMILY_BOOT_ID, BOOT_ID)
+            putLong(FAMILY_ASLEEP, asleep())
+        }
+    }
+
     /**
      * The kernel's name for this boot. TVs without a clock battery start at 1970 and set the wall
      * clock from the network a while in, so a time saved before that names that boot by 0 — the
@@ -59,7 +97,9 @@ object BootOpen {
 
     /** The screen went off: the next time it lights is a wake, and the target is due again. */
     fun noteScreenOff(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = true) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit(commit = true) {
+            if (prefs.contains(FAMILY_ELAPSED)) putBoolean(FAMILY_WAKE, true)
             putLong(SCREEN_OFF_ELAPSED, SystemClock.elapsedRealtime()).putLong(SCREEN_OFF_BOOT, bootStamp())
                 .putString(SCREEN_OFF_BOOT_ID, BOOT_ID)
         }

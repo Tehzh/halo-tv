@@ -72,7 +72,7 @@ object IconLibrary {
         if (file.exists() && file.setLastModified(System.currentTimeMillis())) return true
         return runCatching {
             Net.download(BASE + c.path, file)
-            val ok = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeFile(file.path, it) }.outWidth > 0
+            val ok = pictureSize(file) != null
             if (!ok) { file.delete(); error("not a picture") }
         }.onFailure { Log.w(TAG, "could not fetch ${c.path}", it) }.isSuccess
     }
@@ -140,7 +140,20 @@ object IconLibrary {
     fun stamp(pkg: String): Long = (usable(pkg)?.let { it.lastModified() + it.name.hashCode() } ?: 0L) +
         when (pick(pkg)) { Pick.Own -> 1L; Pick.Library -> 2L; null -> 0L }
 
-    fun load(pkg: String): Bitmap? = usable(pkg)?.let { BitmapFactory.decodeFile(it.path) }
+    private fun pictureSize(file: File): BitmapFactory.Options? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, bounds)
+        return bounds.takeIf { it.outWidth > 0 && it.outHeight > 0 }
+    }
+
+    fun load(pkg: String): Bitmap? {
+        val file = usable(pkg) ?: return null
+        val bounds = pictureSize(file) ?: return null
+        val maxEdge = (TileFactory.W * 2).coerceIn(512, 1280)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight).toLong() > maxEdge.toLong() * sample) sample *= 2
+        return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
 
     /** Reads the index when due and fetches pictures for [installed] apps; true when a tile changed. */
     @Synchronized
@@ -177,7 +190,7 @@ object IconLibrary {
                 if (file.exists() || now - (failedAt[file.name] ?: 0L) < RETRY_MS) continue
                 runCatching {
                     Net.download(BASE + c.path, file)
-                    val ok = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeFile(file.path, it) }.outWidth > 0
+                    val ok = pictureSize(file) != null
                     if (!ok) { file.delete(); error("not a picture") }
                 }
                     .onSuccess { changed = true; failedAt.remove(file.name) }

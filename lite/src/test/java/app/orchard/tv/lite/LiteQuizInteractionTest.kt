@@ -39,6 +39,30 @@ class LiteQuizInteractionTest {
         else -> emptyList()
     }
 
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun aFullLengthAnswerWrapsWithoutHidingTheDistinguishingLastLetter() {
+        val answer = "W".repeat(17) + "X"
+        val rows = (1..5).joinToString(",") { """{"prompt":"Test $it","options":["$answer","no"],"answer":0}""" }
+        val result = ParentQuizStore.manage(context,mapOf("action" to "save","revision" to "0","enabled" to "1",
+            "selected" to "0","banks" to """[{"name":"test","questions":[$rows]}]"""))
+        assertEquals(1L,result.getLong("revision"))
+        quiz = LiteQuizSheet(context, {}, {})
+        layout()
+        val choice = controls().single { it.contentDescription == answer }
+        val surface = android.graphics.Bitmap.createBitmap(choice.width,choice.height,android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(surface)
+        choice.draw(canvas)
+        val wrapField = choice.javaClass.getDeclaredField("wrapped").apply { isAccessible = true }
+        val fitted = wrapField.get(choice) as android.text.StaticLayout
+        assertEquals(2,fitted.lineCount)
+        assertEquals(fitted.text.length,fitted.getLineEnd(1))
+        assertTrue(fitted.text.endsWith(answer))
+        assertTrue(fitted.height <= choice.height)
+        choice.draw(canvas)
+        assertSame(fitted,wrapField.get(choice))
+        surface.recycle()
+    }
+
     @Test fun answerSelectionPreservesControlsAndFocusThenSubmitAdvancesOnce() {
         val before = controls()
         val first = quiz.focused

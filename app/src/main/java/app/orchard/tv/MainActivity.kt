@@ -22,6 +22,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.content.res.Configuration
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -39,11 +40,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.ComposeView
@@ -56,6 +53,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import app.orchard.tv.apps.AppCatalog
 import app.orchard.tv.apps.AppEntry
 import app.orchard.tv.apps.CustomIcons
@@ -69,8 +67,6 @@ import app.orchard.tv.guard.GuardSetup
 import app.orchard.tv.guard.HomeGuardService
 import app.orchard.tv.ui.home.FilmAfterInput
 import app.orchard.tv.ui.home.HomeScreen
-import app.orchard.tv.ui.home.FirstRunGuide
-import app.orchard.tv.ui.home.FirstRunGuideStore
 import app.orchard.tv.ui.home.AerialStart
 
 import app.orchard.tv.ui.home.LiveFilm
@@ -94,8 +90,10 @@ import app.orchard.tv.system.CoocaaHome
 import app.orchard.tv.system.DiagLog
 import app.orchard.tv.system.FrameStats
 import app.orchard.tv.wallpaper.AerialFormats
+import app.orchard.tv.wallpaper.AerialQuality
 import app.orchard.tv.wallpaper.ScreensaverMode
 import app.orchard.tv.system.SystemScreensaver
+import app.orchard.tv.system.WhaleyCecSwitch
 import app.orchard.tv.system.Diagnostics
 import app.orchard.tv.system.MissingClipboard
 import app.orchard.tv.system.Sounds
@@ -108,6 +106,7 @@ import app.orchard.tv.system.LaunchFallback
 import app.orchard.tv.system.settingsLaunchIntent
 import app.orchard.tv.update.Updates
 import app.orchard.tv.weather.Weather
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -137,6 +136,7 @@ class MainActivity : ComponentActivity() {
     /** Midnight, or the clock set at boot: a new daily photo, and the next of the rotating ones. */
     private val dayReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            OnlineRotation.clockChanged()
             Wallpapers.refreshDailyIfStale()
             Wallpapers.rotateIfDue()
         }
@@ -149,20 +149,25 @@ class MainActivity : ComponentActivity() {
     private val minuteReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             Wallpapers.rotateIfDue()
-            if (AerialSettings.showWeather) Weather.refreshIfStale()
+            if (AerialSettings.showWeather || Restricted.elderHome) Weather.refreshIfStale()
         }
     }
     private var minuteReceiverOn = false
 
+    private val bootNetworkChanges = kotlinx.coroutines.flow.MutableStateFlow(0L)
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = runOnUiThread {
+            bootNetworkChanges.value++
             vm.refreshNetwork()
             Wallpapers.refreshDailyIfStale(networkCameUp = true)
             Weather.refreshIfStale(networkCameUp = true)
             Updates.checkIfStale(networkCameUp = true)
         }
         override fun onLost(network: Network) = runOnUiThread { vm.refreshNetwork() }
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = runOnUiThread { vm.refreshNetwork() }
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = runOnUiThread {
+            bootNetworkChanges.value++
+            vm.refreshNetwork()
+        }
     }
 
     // See MissingClipboard.
@@ -302,10 +307,13 @@ class MainActivity : ComponentActivity() {
         SourceLooks.init(this)
         AppNames.init(this)
         AerialSettings.init(this)
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) { app.orchard.tv.wallpaper.DesktopAvatar.ensureLoaded(applicationContext) }
+            AerialSettings.refreshHomeAvatar()
+        }
         Restricted.init(this)
+        Restricted.enterOnPowerOn()
         KidsWatch.start(this)
-        val showFirstRunGuide = FirstRunGuideStore.shouldShow(this)
-        DiagLog.i("welcome: ${if (showFirstRunGuide) "awaiting first-use confirmation" else "already completed; opening Home"}")
         // After the settings: the artwork's size follows the number of apps a row.
         TileArtFactory.useCanvasDensity(canvasDensity(resources.displayMetrics) * uhd)
         Sounds.init(this)
@@ -328,7 +336,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         })
-        PhoneHomePreview.bind(this) { vm.resumed && !vm.screensaverVisible && vm.overlay == Overlay.None && !FirstRunGuideStore.shouldShow(this) }
+        PhoneHomePreview.bind(this) { vm.resumed && !vm.screensaverVisible && vm.overlay == Overlay.None }
         if (DiagLog.softLayer(this) && uhd == 1f) window.decorView.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         FrameStats.attach(window)
         logWindow()
@@ -342,8 +350,7 @@ class MainActivity : ComponentActivity() {
                 fontScale = LocalDensity.current.fontScale,
             )
             CompositionLocalProvider(LocalReducedMotion provides reducedMotion, LocalDensity provides canvas) {
-                var guideVisible by remember { mutableStateOf(showFirstRunGuide) }
-                if (guideVisible) FirstRunGuide(onFinished = { guideVisible = false; vm.offerSetupOnce() }) else HomeScreen(
+                HomeScreen(
                     vm = vm,
                     onLaunch = ::launch,
                     onOpen = ::open,
@@ -351,8 +358,17 @@ class MainActivity : ComponentActivity() {
                         openedAppSinceHome = true
                         OnlineRotation.noteExternalAppOpened()
                     },
-                    onAppInfo = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", it, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
-                    onUninstall = { open(Intent(Intent.ACTION_DELETE, Uri.fromParts("package", it, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) },
+                    onAppInfo = { pkg ->
+                        vm.verifyParentIfConfigured {
+                            open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", pkg, null))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    },
+                    onUninstall = { pkg ->
+                        val uninstall = { open(Intent(Intent.ACTION_DELETE, Uri.fromParts("package", pkg, null))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        if (pkg == packageName) vm.verifyParentIfConfigured(action = uninstall) else uninstall()
+                    },
                     // Posted so the key-up of the Back press that started it does not end it at once.
                     onStartScreensaver = { idleHandler.postDelayed({ startScreensaver(asked = true) }, 150) },
                 )
@@ -369,6 +385,19 @@ class MainActivity : ComponentActivity() {
             IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        // Whaley: a device switched on over HDMI-CEC takes the TV while Home is in front and the
+        // owner turned it on (WhaleyCecSwitch); the setting changes in Control Center take effect at once.
+        if (WhaleyCecSwitch.supported(this)) lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                try {
+                    snapshotFlow { AerialSettings.cecSwitch && !vm.screenOff }.collect { on ->
+                        if (on) WhaleyCecSwitch.start(this@MainActivity) else WhaleyCecSwitch.stop()
+                    }
+                } finally {
+                    WhaleyCecSwitch.stop()
+                }
+            }
+        }
         // Control Center shows things that change while it is open (Home Guard binds a few seconds
         // after Aerial starts): look again every few seconds, only while it is open and Aerial is on screen.
         lifecycleScope.launch {
@@ -420,6 +449,8 @@ class MainActivity : ComponentActivity() {
         PhoneHomePreview.unbind(this)
         if (locked) runCatching { unregisterReceiver(unlocked) }
         runCatching { unregisterReceiver(screenOnReceiver) }
+        idleHandler.removeCallbacks(trimHiddenThumbnails)
+        idleHandler.removeCallbacks(trimHiddenFocusFaces)
         firmwareHomeHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
@@ -427,6 +458,15 @@ class MainActivity : ComponentActivity() {
     // ---- The input the TV starts on (issue #25) ----
 
     private var bootSourceOpenedAt = Long.MIN_VALUE / 2
+    private var bootTargetWork: kotlinx.coroutines.Job? = null
+
+    private fun cancelPendingBootTarget() {
+        if (bootTargetWork?.isActive == true) {
+            bootTargetWork?.cancel()
+            bootSourceOpenedAt = Long.MIN_VALUE / 2
+        }
+        bootTargetWork = null
+    }
 
     /**
      * Woken with Aerial still in front (TCL keeps it through standby). Where the firmware killed
@@ -436,8 +476,13 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) {
                 OnlineRotation.cancelExternalReturn()
-                BootOpen.noteScreenOff(context); return
+                cancelPendingBootTarget()
+                BootOpen.noteScreenOff(context)
+                if (realStarted) vm.screenOff = true
+                return
             }
+            if (realStarted) vm.screenOff = false
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) restoreFamilyHome()
             idleHandler.postDelayed({
                 if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) openBootSource("screen on")
             }, 1500)
@@ -462,11 +507,16 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
-    /**
-     * Opens the input or app the owner wants the TV to start on, if any. Both list with the apps,
-     * so wait for them a moment. Several routes may fire for one wake; the first wins.
-     */
-    /** [again]: the target was opened and then covered at once (Home Guard's EXTRA_REOPEN_BOOT). */
+    internal fun bootTargetAllowed(id: String?, pkg: String?): Boolean {
+        val key = pkg ?: id?.let { SOURCE_KEY_PREFIX + it } ?: return false
+        if (Restricted.active && Restricted.startupKind == Restricted.kind) return false
+        if (AerialSettings.bootSource != id || AerialSettings.bootApp != pkg) return false
+        if (AerialSettings.pinSet && pkg != null &&
+            (AppCatalog.isSettingsTile(pkg) || SystemProbe.isSettingsApp(this, pkg))) return false
+        return !Restricted.active || key in Restricted.allowed && Restricted.lockNow() == null
+    }
+
+    /** List the chosen input/app on boot, or reopen it if the guard saw the stock launcher cover it. */
     private fun openBootSource(reason: String, again: Boolean = false) {
         // Updating the desktop is not a TV boot/wake. An old boot target must not launch here.
         if (app.orchard.tv.update.UpdateReturn.keepHome(this)) {
@@ -477,17 +527,22 @@ class MainActivity : ComponentActivity() {
         val pkg = AerialSettings.bootApp
         if (id == null && pkg == null) return
         // In Kids and Elders mode only what the mode shows.
-        if (Restricted.active && (pkg ?: (SOURCE_KEY_PREFIX + id)) !in Restricted.allowed) {
-            DiagLog.i("$reason: ${id ?: pkg} is not in Kids mode; not opening it")
+        if (!bootTargetAllowed(id, pkg)) {
+            DiagLog.i("$reason: ${id ?: pkg} is not available in the current mode")
             return
         }
-        if (!again && SystemClock.elapsedRealtime() - bootSourceOpenedAt < 15_000) return
+        if (!again && SystemClock.elapsedRealtime() - bootSourceOpenedAt < 15_000) {
+            // Said in the log: silent, it hid why the target stayed shut (issue #1725).
+            DiagLog.i("$reason: ${id ?: pkg} was opened ${(SystemClock.elapsedRealtime() - bootSourceOpenedAt) / 1000} s ago; not again")
+            return
+        }
         if (!again && !BootOpen.due(this)) {
             DiagLog.i("$reason: already opened ${id ?: pkg} since the TV came on")
             return
         }
+        cancelPendingBootTarget()
         bootSourceOpenedAt = SystemClock.elapsedRealtime()
-        lifecycleScope.launch {
+        bootTargetWork = lifecycleScope.launch {
             // An app opens from its own entry at once: listing every app took 6.5 s at power-on on
             // Xiaomi MiTV-MFTR0 once Aerial came up earlier in the boot, all of it on PatchWall's
             // heels. Inputs and Aerial's own tiles (AppCatalog.shortcuts) only Home lists.
@@ -510,17 +565,26 @@ class MainActivity : ComponentActivity() {
             }
             // A live TV app opened before the network is up shows an error and stays on it: a box
             // that boots fast had no network yet (issue #553). Inputs need none.
-            if (id == null && SystemProbe.network(this@MainActivity).kind == NetKind.Offline) {
-                withTimeoutOrNull(BOOT_APP_NETWORK_WAIT_MS) {
-                    while (SystemProbe.network(this@MainActivity).kind == NetKind.Offline) delay(500)
+            if (id == null) withTimeoutOrNull(BOOT_APP_NETWORK_WAIT_MS) {
+                do {
+                    val observed = bootNetworkChanges.value
+                    if (kotlinx.coroutines.withContext(Dispatchers.IO) { SystemProbe.network(this@MainActivity).kind } != NetKind.Offline) break
+                    if (watchingNetwork) bootNetworkChanges.first { it != observed }
+                    else delay(1_000) // Fallback for TV firmwares that reject connectivity callbacks.
+                } while (true)
+            }
+            // Listing inputs and waiting for Wi-Fi may take tens of seconds. Use today's
+            // limits and the current selection, not the ones seen when the request began.
+            lifecycle.withResumed {
+                if (bootTargetAllowed(id, pkg) && !app.orchard.tv.update.UpdateReturn.keepHome(this@MainActivity)) {
+                    DiagLog.i("$reason: opening ${intent.first}, what the TV starts on")
+                    BootOpen.noteOpened(this@MainActivity)
+                    bootTargetWork = null
+                    openedAppSinceHome = true
+                    open(intent.second)
+                    if (again && id != null) nudgeVolumeAfterReopen()
                 }
             }
-            if (app.orchard.tv.update.UpdateReturn.keepHome(this@MainActivity)) return@launch
-            DiagLog.i("$reason: opening ${intent.first}, what the TV starts on")
-            BootOpen.noteOpened(this@MainActivity)
-            openedAppSinceHome = true
-            open(intent.second)
-            if (again && id != null) nudgeVolumeAfterReopen()
         }
     }
 
@@ -550,6 +614,8 @@ class MainActivity : ComponentActivity() {
     // ---- What Home's window does, for a TV whose logcat shows nothing (see DiagLog) ----
 
     private var draws = 0
+    private var receivedWindowFocus = false
+    private var topResumed: Boolean? = null
     private var keysLogged = 0
 
     /** The press whose leftover volume repeats were last dropped; see dropVolumeKey. */
@@ -598,6 +664,7 @@ class MainActivity : ComponentActivity() {
         val name = KeyEvent.keyCodeToString(event.keyCode)
         if (event.action == KeyEvent.ACTION_UP) {
             volumeUpHere = event.eventTime
+            consumedVolumeRepeats.cancel()
             volumeAtLift = volumeNow()
             // The firmware must see the lift even when Home consumed the down/repeats.
             return false
@@ -639,7 +706,7 @@ class MainActivity : ComponentActivity() {
         } else null
         DiagLog.i(
             "display ${m.widthPixels}x${m.heightPixels} ${m.densityDpi}dpi, canvas density ${canvasDensity(m)}, uhd ${UhdCanvas.scale(this)} (${UhdCanvas.why}); $modes; " +
-                "hwui ${systemProperty("debug.hwui.renderer")}, soft_layer=${DiagLog.softLayer(this)}, saver_fade_offscreen=${DiagLog.saverFadeOffscreen(this)}",
+                "hwui ${systemProperty("debug.hwui.renderer")}, soft_layer=${DiagLog.softLayer(this)}, soft_clock=${DiagLog.softClock(this)} (gles ${DiagLog.glesMajor(this)}), saver_fade_offscreen=${DiagLog.saverFadeOffscreen(this)}",
         )
         window.decorView.viewTreeObserver.addOnDrawListener {
             draws++
@@ -649,6 +716,10 @@ class MainActivity : ComponentActivity() {
         for (s in 2..120 step 6) idleHandler.postDelayed({
             val asked = SystemClock.uptimeMillis()
             Choreographer.getInstance().postFrameCallback {
+                if (s == 8 && draws > 0 && !receivedWindowFocus && !window.decorView.hasWindowFocus() &&
+                    lifecycle.currentState == Lifecycle.State.RESUMED) {
+                    logStartupFocus()
+                }
                 DiagLog.i(
                     "${s}s: frame after ${SystemClock.uptimeMillis() - asked} ms, draws $draws, " +
                         "focus ${window.decorView.hasWindowFocus()}, shown ${window.decorView.isShown}, " +
@@ -661,6 +732,21 @@ class MainActivity : ComponentActivity() {
 
     private fun display(): android.view.Display? =
         if (Build.VERSION.SDK_INT >= 30) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
+
+    /** #79: a drawn Home can have no focus. Only inspect this process's windows once at startup. */
+    private fun logStartupFocus() {
+        val details = runCatching {
+            val focusedTypes = if (Build.VERSION.SDK_INT >= 29) {
+                android.view.inspector.WindowInspector.getGlobalWindowViews().filter { it.hasWindowFocus() }
+                    .mapNotNull { (it.layoutParams as? WindowManager.LayoutParams)?.type }
+            } else null
+            "topResumed=$topResumed ownFocusedTypes=$focusedTypes " +
+                "focusable=${window.attributes.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0} " +
+                "interactive=${getSystemService<android.os.PowerManager>()?.isInteractive} " +
+                "keyguard=${getSystemService<android.app.KeyguardManager>()?.isKeyguardLocked} display=${display()?.state}"
+        }.getOrElse { "unavailable (${it.javaClass.simpleName})" }
+        DiagLog.i("Home startup without window focus: $details")
+    }
 
     private fun systemProperty(key: String): String? = runCatching {
         Class.forName("android.os.SystemProperties").getMethod("get", String::class.java).invoke(null, key) as String
@@ -679,7 +765,12 @@ class MainActivity : ComponentActivity() {
      */
     private fun claimFirmwareHome() {
         if (systemProperty("persist.service.homepage.pkg").isNullOrEmpty()) return
-        if (!isSystemHome(this)) return
+        // A5F+ (HiSilicon 8H672) needs the properties written back unconditionally. Right after a
+        // boot the firmware holds homepage.* on movieplatform, and HOME resolution may not yet
+        // report Aerial as Home (isSystemHome can be false for the first seconds), so gating on it
+        // left the Home key on the stock launcher for ~40 s after every boot. Writing the
+        // properties is safe regardless of what the resolver names now: set-home-activity has
+        // already made Aerial the system Home, and this only ever writes Aerial itself.
         keepFirmwareHome()
         val cls = MainActivity::class.java.name
         val want = listOf(
@@ -720,15 +811,30 @@ class MainActivity : ComponentActivity() {
     private fun claimFirmwareHomeAfterBoot() {
         claimFirmwareHome()
         val sinceBoot = SystemClock.elapsedRealtime()
-        for (at in longArrayOf(40_000L, 90_000L)) {
+        // A5F+: the firmware resets homepage.*/model.* several times over the first half-minute of
+        // a boot, so a single write (or one at 40 s) is overwritten and the Home key falls back to
+        // the stock launcher. Re-assert early and often until the boot has fully settled.
+        for (at in longArrayOf(3_000L, 8_000L, 15_000L, 25_000L, 40_000L, 70_000L, 120_000L)) {
             if (sinceBoot < at) firmwareHomeHandler.postDelayed({ claimFirmwareHome() }, at - sinceBoot)
         }
     }
 
+    @androidx.annotation.RequiresApi(29)
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        topResumed = isTopResumedActivity
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) receivedWindowFocus = true
+        if (!hasFocus) directionalKeys.clear()
         DiagLog.i("window focus $hasFocus")
         if (!hasFocus) SystemScreensaver.noteHomeHidden()
+        // Not before the real start: the view model reads settings from credential storage, and a
+        // locked start losing the focus to the firmware's boot screen crashed the process once a
+        // boot (Vidda X75 Ultra, MT9653, Android 11, issue #1788, the reporter's stack).
+        if (!realStarted) return
         // A window of the TV's over Aerial's screensaver, still resumed beneath it: a key of the
         // firmware's own was pressed. Coocaa C10's hotkey popup sometimes took focus before the
         // key's lift reached Aerial, and the screensaver went on under it (issue #915, the
@@ -756,11 +862,17 @@ class MainActivity : ComponentActivity() {
     // ---- Screensaver: Aerial's own, before the firmware's ad-carrying one can start ----
 
     private val idleHandler = Handler(Looper.getMainLooper())
+    // A quick trip to a player should keep the warm UI. Only discard optional gallery
+    // thumbnails after Home has stayed hidden; the active video and its return cover are separate.
+    private val trimHiddenThumbnails = Runnable { Wallpapers.trimMemory() }
+    // After a longer app visit the enlarged tile faces can be rebuilt on demand. The
+    // resting tiles and the active wallpaper cover stay available for the Home transition.
+    private val trimHiddenFocusFaces = Runnable { TileFaces.trimMemory() }
     private val showScreensaver = Runnable { if (vm.resumed) startScreensaver(asked = false) }
 
     /** The Dolby Vision screensaver's start, fetched to disk while Home is still up (AerialStart.prepareAhead). */
     private val prepareScreensaver = Runnable {
-        if (vm.resumed && !vm.screensaverVisible && !FirstRunGuideStore.shouldShow(this)) lifecycleScope.launch { AerialStart.prepareAhead(this@MainActivity, SAVER_AHEAD_MS) }
+        if (vm.resumed && !vm.screensaverVisible) lifecycleScope.launch { AerialStart.prepareAhead(this@MainActivity, SAVER_AHEAD_MS) }
     }
 
     /** Home's bounce did not bring Aerial back in time: the film lets its decoder go as usual. */
@@ -778,18 +890,21 @@ class MainActivity : ComponentActivity() {
      * starts nothing on the timer, and Back starts the firmware's.
      */
     private fun startScreensaver(asked: Boolean) {
-        if (FirstRunGuideStore.shouldShow(this)) return
-        if (vm.overlay is Overlay.Announcement || vm.overlay == Overlay.Feedback) { restartIdleTimer(); return }
+        if (vm.overlay is Overlay.Support) { restartIdleTimer(); return }
         AerialSettings.relock()
-        // A parent who left Kids mode has walked away.
-        Restricted.rearm()
         if (Wallpapers.screensaver == ScreensaverMode.System) {
             if (asked && !SystemScreensaver.startFirmware(this)) DiagLog.i("no system screensaver to start")
             return
         }
         val carry = saverCarriesWallpaper(this)
-        // A separately selected saver gets the system dream and its own video-layer ownership.
-        val keepWallpaperWindow = Wallpapers.moves() && app.orchard.tv.ui.home.saverRetainsWallpaper(Wallpapers.screensaver)
+        // Avoid a trip through the firmware wallpaper while the saver gets its first frame.
+        // Separate input surfaces and a change to Dolby Vision can still need a dedicated window.
+        val keepWallpaperWindow = when (Wallpapers.screensaver) {
+            ScreensaverMode.Videos -> !Wallpapers.isSource()
+            ScreensaverMode.Aerial -> !Wallpapers.moves() && !Wallpapers.isSource() &&
+                AerialFormats.forScreensaver(this, overWallpaper = false) != AerialQuality.DolbyVision
+            else -> app.orchard.tv.ui.home.saverRetainsWallpaper(Wallpapers.screensaver)
+        }
         if (!carry && !keepWallpaperWindow && !dreamFails(this) && SystemScreensaver.isAerials(this)) {
             // The dream's film needs the decoder the wallpaper's holds: TCL MT5879 failed Dolby
             // Vision beside it and the dream fell back to 4K HEVC.
@@ -851,7 +966,10 @@ class MainActivity : ComponentActivity() {
     private var openedAppSinceHome = false
         set(value) {
             field = value
-            if (value) openedAppAt = SystemClock.uptimeMillis()
+            if (value) {
+                cancelPendingBootTarget()
+                openedAppAt = SystemClock.uptimeMillis()
+            }
         }
     private var openedAppAt = Long.MIN_VALUE / 2
 
@@ -928,6 +1046,8 @@ class MainActivity : ComponentActivity() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    private val directionalKeys = app.orchard.tv.system.DirectionalKeyFilter()
+
     @Suppress("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (locked) return super.dispatchKeyEvent(event)
@@ -942,6 +1062,7 @@ class MainActivity : ComponentActivity() {
         } else if (event.action == KeyEvent.ACTION_UP) {
             volumeAtLift = volumeNow()
         }
+        if (!vm.screensaverVisible && directionalKeys.consumes(event)) return true
         if (keysLogged++ < 200) DiagLog.i("key ${KeyEvent.keyCodeToString(event.keyCode)} ${if (event.action == KeyEvent.ACTION_DOWN) "down" else "up"} #${event.repeatCount} at ${event.eventTime}, view focused ${currentFocus != null}")
         restartIdleTimer()
         // A lift whose press never reached Aerial: Coocaa C10's hotkey service takes the press of
@@ -997,7 +1118,10 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (locked || !realStarted) return
         DiagLog.i("onNewIntent ${intent.action}")
-        if (intent.getBooleanExtra(EXTRA_WOKE, false)) openBootSource("brought back on wake")
+        if (intent.getBooleanExtra(EXTRA_WOKE, false)) {
+            restoreFamilyHome()
+            openBootSource("brought back on wake")
+        }
         if (intent.getBooleanExtra(EXTRA_REOPEN_BOOT, false)) openBootSource("covered by the stock launcher", again = true)
         if (intent.action == ACTION_PREVIEW_SCREENSAVER) {
             idleHandler.post { startScreensaver(asked = true) }
@@ -1015,8 +1139,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        app.orchard.tv.system.BackgroundMemory.foreground()
+        idleHandler.removeCallbacks(trimHiddenThumbnails)
+        idleHandler.removeCallbacks(trimHiddenFocusFaces)
         if (locked || !realStarted) return
         startWork()
+    }
+
+    private val startedReceivers = mutableSetOf<BroadcastReceiver>()
+    private var watchingNetwork = false
+
+    private fun registerForStart(receiver: BroadcastReceiver, filter: IntentFilter, flags: Int) {
+        if (receiver in startedReceivers) return
+        try {
+            ContextCompat.registerReceiver(this, receiver, filter, flags)
+            startedReceivers.add(receiver)
+        } catch (error: RuntimeException) {
+            DiagLog.e("could not start receiver", error)
+        }
     }
 
     /** What onStart does once the user is unlocked; also run by a start that was locked before. */
@@ -1030,8 +1170,8 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) { GuardSetup.ensureEnabled(this@MainActivity) }
         idleHandler.removeCallbacks(rebindGuard)
         idleHandler.postDelayed(rebindGuard, 5_000)
-        ContextCompat.registerReceiver(
-            this, packageReceiver,
+        registerForStart(
+            packageReceiver,
             IntentFilter().apply {
                 addAction(Intent.ACTION_PACKAGE_ADDED)
                 addAction(Intent.ACTION_PACKAGE_REMOVED)
@@ -1041,13 +1181,17 @@ class MainActivity : ComponentActivity() {
             },
             ContextCompat.RECEIVER_EXPORTED,
         )
-        ContextCompat.registerReceiver(
-            this, volumeReceiver,
-            IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
+        registerForStart(
+            volumeReceiver,
+            // Mute changes too: Sony BRAVIA VH21 (Android 12) mutes music at power-on and its
+            // audio output service unmutes it a while later with no volume change, and Control
+            // Center went on showing muted with sound playing (issue #1530: ADJUST_MUTE, then
+            // ADJUST_UNMUTE 19 min later, both from com.sony.dtv.audiooutput).
+            IntentFilter("android.media.VOLUME_CHANGED_ACTION").apply { addAction("android.media.STREAM_MUTE_CHANGED_ACTION") },
             ContextCompat.RECEIVER_EXPORTED,
         )
-        ContextCompat.registerReceiver(
-            this, dayReceiver,
+        registerForStart(
+            dayReceiver,
             IntentFilter().apply {
                 addAction(Intent.ACTION_DATE_CHANGED)
                 addAction(Intent.ACTION_TIME_CHANGED)
@@ -1055,10 +1199,13 @@ class MainActivity : ComponentActivity() {
             },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        getSystemService<ConnectivityManager>()?.let { cm ->
-            if (Build.VERSION.SDK_INT >= 24) cm.registerDefaultNetworkCallback(networkCallback)
+        if (!watchingNetwork) getSystemService<ConnectivityManager>()?.let { cm ->
+            try {
+                if (Build.VERSION.SDK_INT >= 24) cm.registerDefaultNetworkCallback(networkCallback)
             // A request leaves VPNs out unless told otherwise; the status pill shows one coming up (issue #809).
-            else cm.registerNetworkCallback(NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), networkCallback)
+                else cm.registerNetworkCallback(NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), networkCallback)
+                watchingNetwork = true
+            } catch (error: RuntimeException) { DiagLog.e("could not watch network", error) }
         }
         // Apps can change while Aerial is in the background without it hearing about it: the
         // package receiver above is unregistered in onStop, so nothing arrives then.
@@ -1083,12 +1230,24 @@ class MainActivity : ComponentActivity() {
         if (realStarted) Wallpapers.fitScreen(this)
     }
 
-    /** What onResume does once the user is unlocked; also run by a start that was locked before. */
+    private fun restoreFamilyHome() {
+        if (Restricted.enterOnPowerOn()) {
+            cancelPendingBootTarget()
+            vm.overlay = Overlay.None
+            vm.homeResetPending = true
+            KidsWatch.poke()
+        }
+    }
+
+    /** Also run when an activity started before first unlock can finally display Home. */
     private fun resumeWork() {
+        restoreFamilyHome()
         OnlineRotation.onHomeReturned()
         vm.resumed = true
         vm.wallpaperTransientPause = false
         wallpaperExternalPage = false
+        // Where a screen-on broadcast was missed: the screen's own state.
+        vm.screenOff = getSystemService<PowerManager>()?.isInteractive == false
         CecSwitch.register(this)
         if (!minuteReceiverOn) {
             // TIME_TICK is a protected system broadcast; it is only delivered to registered receivers.
@@ -1153,6 +1312,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        cancelPendingBootTarget()
         consumedVolumeRepeats.cancel()
         returnWork?.cancel()
         if (locked || !realStarted) return
@@ -1182,22 +1342,32 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (locked || !realStarted) return
+        if (!isChangingConfigurations && !isFinishing) app.orchard.tv.system.BackgroundMemory.background {
+            AerialSettings.showDeviceCapacity && !Restricted.elderHome
+        }
         DiagLog.i("onStop")
+        idleHandler.postDelayed(trimHiddenThumbnails, 12_000L)
+        idleHandler.removeCallbacks(trimHiddenFocusFaces)
+        idleHandler.postDelayed(trimHiddenFocusFaces, 45_000L)
         vm.wallpaperTransientPause = false
         // Out of sight after all: no bounce to wait out (homeBounce).
         idleHandler.removeCallbacks(endHomeBounce)
         vm.homeBounce = false
         // An app, the screensaver or standby in front: the PIN is asked again, as in Lite (#718).
         AerialSettings.relock()
-        unregisterReceiver(packageReceiver)
         idleHandler.removeCallbacks(reloadPackages)
-        unregisterReceiver(volumeReceiver)
-        unregisterReceiver(dayReceiver)
-        runCatching { getSystemService<ConnectivityManager>()?.unregisterNetworkCallback(networkCallback) }
+        startedReceivers.forEach { runCatching { unregisterReceiver(it) } }
+        startedReceivers.clear()
+        if (watchingNetwork) {
+            runCatching { getSystemService<ConnectivityManager>()?.unregisterNetworkCallback(networkCallback) }
+            watchingNetwork = false
+        }
     }
 
     /** Opens an app, growing it out of its tile. */
-    private fun launch(app: AppEntry, bounds: Rect?) {
+    private fun launch(app: AppEntry, bounds: Rect?) = launch(app, bounds, parentVerified = false)
+
+    private fun launch(app: AppEntry, bounds: Rect?, parentVerified: Boolean) {
         // Kids and Elders mode shows only its own tiles, and none while locked; this is the last word.
         if (Restricted.active && (app.key !in Restricted.allowed || Restricted.lock != null)) {
             DiagLog.i("kids: ${app.key} not opened")
@@ -1206,18 +1376,16 @@ class MainActivity : ComponentActivity() {
         // Firmware probes, guard Binder calls and animation setup can fail before startActivity.
         // Keep the entire tile launch inside the same recovery boundary.
         try {
-            val settingsApp = AppCatalog.isSettingsTile(app.key) ||
-                (AppCatalog.settingsRole(app.packageName) ?: SystemProbe.isSettingsApp(this, app.packageName))
+            val settingsApp = app.source == null && app.folder == null &&
+                (AppCatalog.isSettingsTile(app.key) ||
+                    (AppCatalog.settingsRole(app.packageName) ?: SystemProbe.isSettingsApp(this, app.packageName)))
+            if (settingsApp && AerialSettings.pinSet && !parentVerified) {
+                vm.verifyParentIfConfigured { launch(app, bounds, parentVerified = true) }
+                return
+            }
             val stockHome = app.source == null && app.folder == null && app.shortcut == null &&
                 (AppCatalog.isHomeTile(app.key) || HomeGuardService.isStockHome(app.packageName) ||
                     (AppCatalog.homeRole(app.packageName) ?: isHomeApp(app.packageName)))
-            // The TV's settings app behind the parental PIN as well, not only Control Center's button.
-            // A retained PIN is dormant outside family mode. whenUnlocked runs immediately
-            // then, so calling launch again under a PIN-only check recurses until ANR/overflow.
-            if (Restricted.active && AerialSettings.locked && settingsApp) {
-                vm.whenUnlocked { launch(app, bounds) }
-                return
-            }
             openedAppSinceHome = true
             OnlineRotation.noteExternalAppOpened()
             SystemProbe.settingsTileIntent(this, app.packageName,

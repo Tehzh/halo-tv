@@ -20,7 +20,7 @@ class AboutPageFitTest {
             RuntimeEnvironment.setQualifiers("$language-w960dp-h540dp-land-mdpi")
             val context = RuntimeEnvironment.getApplication()
             Ui.init(context)
-            val page = HaloInfoSheet(context, {}, support = false)
+            val page = HaloInfoSheet(context, {})
             page.measure(View.MeasureSpec.makeMeasureSpec(Ui.screenW, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(Ui.screenH, View.MeasureSpec.EXACTLY))
             page.layout(0, 0, Ui.screenW, Ui.screenH)

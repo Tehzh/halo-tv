@@ -107,6 +107,26 @@ class VolumeRepeatRegressionTest {
         assertTrue(filter(key(2))); waitMs(2000)
         assertEquals(6, level())
     }
+    @Test fun guardDropsPendingRepeatCompensationOnRelease() {
+        consumedGuardDown()
+        waitMs(400)
+        assertTrue(filter(key(1)))
+        waitMs(50)
+        assertFalse(filter(key(action = KeyEvent.ACTION_UP)))
+        waitMs(1000)
+        assertEquals(5, level())
+    }
+
+    @Test fun windowDropsPendingRepeatCompensationOnRelease() {
+        consumedWindowDown()
+        waitMs(400)
+        assertTrue(window(key(1)))
+        waitMs(50)
+        assertFalse(window(key(action = KeyEvent.ACTION_UP)))
+        waitMs(1000)
+        assertEquals(5, level())
+    }
+
     @Test fun ordinaryGuardVolumeKeyRemainsWithAndroid() {
         ReflectionHelpers.setField(guard, "volumeSeen", 5 to false)
         assertFalse(filter(key()))

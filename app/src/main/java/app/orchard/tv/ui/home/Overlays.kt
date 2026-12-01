@@ -103,6 +103,7 @@ fun MenuRow(
     destructive: Boolean = false,
     trailing: String? = null,
     rowHeight: Dp = 44.dp,
+    iconSize: Dp = 18.dp,
 ) {
     Pressable(onClick = onClick, focusRequester = focusRequester, focusedScale = 1.03f, modifier = modifier.fillMaxWidth()) { state ->
         val bg by animateColorAsState(
@@ -124,7 +125,7 @@ fun MenuRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            GlyphIcon(glyph, fg, 18.dp)
+            GlyphIcon(glyph, fg, iconSize, fit = iconSize == 20.dp)
             BasicText(text, style = Type.Body.copy(color = fg), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (trailing != null) {
                 BasicText(

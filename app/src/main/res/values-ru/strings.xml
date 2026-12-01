@@ -1,7 +1,9 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
     <string name="st_device_capacity">Память и хранилище</string>
-    <string name="st_device_capacity_hint">Показывать доступную оперативную память и внутреннее хранилище под часами.</string>
+    <string name="st_device_capacity_hint">Свободная память, хранилище и память HaloTV при последнем замере в фоне.</string>
+    <string name="home_background_memory">HaloTV в фоне: %1$s</string>
+    <string name="home_memory_pending">нет замера</string>
     <string name="home_device_capacity">ОЗУ свободно %1$s · Хранилище свободно %2$s</string>
 
     <string name="guard_name">Halo TV Home Guard</string>
@@ -153,13 +155,13 @@
     <string name="st_plate_none">Нет</string>
     <string name="st_sounds">Звуки</string>
     <string name="st_sounds_hint">Звук при перемещении фокуса, выборе и нажатии «Назад», как на Apple TV.</string>
-    <string name="st_sounds_tv_hint">Собственные звуки клавиш телевизора, как в его меню. Если они выключены в настройках телевизора, звука не будет: тогда выберите Halo TV.</string>
-    <string name="st_sounds_tv">ТВ</string>
-    <string name="st_sounds_aerial">Halo TV</string>
+    <string name="st_sounds_tv_hint">Собственные звуки клавиш телевизора, как в его меню. Если они выключены в настройках телевизора, звука не будет: тогда выберите Чёткий.</string>
+    <string name="st_sounds_tv">Системный</string>
+    <string name="st_sounds_aerial">Чёткий</string>
     <string name="st_on">Вкл.</string>
     <string name="st_off">Выкл.</string>
     <string name="st_hidden_apps">Скрытые приложения</string>
-    <string name="st_hidden_apps_hint">Приложения, скрытые с главного экрана, хранятся здесь, чтобы их можно было вернуть. Если задан родительский PIN-код, сначала он будет запрошен.</string>
+    <string name="st_hidden_apps_hint">Здесь можно вернуть на главный экран скрытые приложения.</string>
     <string name="st_home_lock">Закрепить экран</string>
     <string name="st_home_lock_hint">Если включено, удержание OK или кнопка «Меню» на приложении не открывают меню, и приложения нельзя случайно переместить, скрыть или удалить. С родительским PIN-кодом для выключения нужен PIN.</string>
     <string name="home_locked_notice">Экран закреплён. Чтобы упорядочить приложения, выключите «Закрепить экран» в разделе «Персонализация».</string>
@@ -179,7 +181,7 @@
     <string name="cc_inputs_list">Показывать в списке</string>
     <string name="cc_inputs_list_hint">Снимите отметку с источников, которых у телевизора нет или которыми вы не пользуетесь. Они пропадут из списка и с главного экрана.</string>
     <string name="cc_inputs_cec">Переключать при включении устройства</string>
-    <string name="cc_inputs_cec_hint">Когда приставка или консоль включается по HDMI-CEC (One Touch Play), телевизор переключается на её источник, как это делает его собственный главный экран. Не каждый телевизор сообщает об этом; телевизоры на Amlogic, как многие Xiaomi, сообщают.</string>
+    <string name="cc_inputs_cec_hint">Когда приставка или консоль включается по HDMI-CEC (One Touch Play), телевизор переключается на её источник, как это делает его собственный главный экран. Не каждый телевизор сообщает об этом; телевизоры на Amlogic, как многие Xiaomi, сообщают, а на телевизорах Whaley это работает, пока открыт главный экран Aerial.</string>
     <string name="cc_inputs_pin">Показывать на главном экране (любое число)</string>
     <string name="cc_inputs_boot">При включении телевизора (один)</string>
     <string name="cc_inputs_boot_none">Ничего, оставаться в Halo TV</string>
@@ -215,7 +217,7 @@
     <string name="st_pin">Родительский PIN-код</string>
     <string name="st_pin_off">Выкл.</string>
     <string name="st_pin_on">Вкл.</string>
-    <string name="st_pin_hint">Запрашивается перед открытием настроек телевизора и перед возвратом скрытых приложений.</string>
+    <string name="st_pin_hint">После установки родительского PIN-кода HaloTV запрашивает его при каждом переходе в системные настройки телевизора. Это помогает предотвратить удаление HaloTV детьми через настройки.</string>
     <string name="pin_enter">Введите PIN-код</string>
     <string name="pin_enter_hint">Используйте цифровые клавиши или клавиатуру ниже.</string>
     <string name="pin_create">Выберите PIN-код</string>
@@ -283,7 +285,7 @@
     <string name="donate_subtitle">Поддержите разработчика Halo TV</string>
     <string name="donate_description">Спасибо, что пользуетесь Halo TV. Ваша поддержка помогает его развитию.</string>
     <string name="donate_hint">Поддержка добровольная, сумма любая. Все функции бесплатны.</string>
-    <string name="donate_wechat">WeChat Pay</string>
+    <string name="donate_wechat">Поддержать в WeChat</string>
     <string name="donate_alipay">Alipay</string>
     <string name="donate_close">Закрыть</string>
     <string name="donate_back">Нажмите Назад для закрытия</string>
@@ -293,7 +295,7 @@
     <string name="guard_turn_off_hint">Отключает Home Guard и его автоматическое восстановление. Домашний экран меняется в системных настройках.</string>
     <string name="cc_system_settings">Системные настройки</string>
     <string name="cc_halo_settings">Настройки Halo TV</string>
-    <string name="halo_notice_title">Уведомление Halo TV</string>
+    <string name="halo_notice_title">О HaloTV</string>
     <string name="halo_notice_body">Halo TV не является работой автора Aerial или официальным выпуском. Проект создан на основе открытого проекта pengchujin/aerial-tv (https://github.com/pengchujin/aerial-tv), подготовлен и опубликован Null_. Права на оригинальный проект Aerial, его название, код и лицензии принадлежат соответствующим правообладателям. Проект не связан с автором Aerial, Apple или производителями телевизоров и не поддерживается ими.</string>
     <string name="halo_notice_close">Закрыть</string>
     <string name="halo_notice_back">Нажмите «Назад», чтобы закрыть</string>
@@ -316,9 +318,11 @@
     <string name="category_static">Статичные обои</string>
     <string name="category_dynamic">Живые обои</string>
     <string name="category_saver">Заставка</string>
-    <string name="focus_liquid_slide">Жидкое скольжение</string>
+    <string name="focus_liquid_slide">Стекло без рамки</string>
     <string name="sound_soft">Мягкий</string>
-    <string name="sound_crystal">Звонкий</string>
+    <string name="sound_wood">Деревянный стук</string>
+    <string name="sound_pop">Лёгкий щелчок</string>
+    <string name="sound_bell">Колокольчик</string>
     <string name="settings_preview_title">Предпросмотр</string>
     <string name="settings_preview_hint">Схема · условные значки</string>
     <string name="wallpaper_hold_manage">Удерживайте OK для просмотра или удаления загруженных обоев</string>
@@ -555,6 +559,13 @@
 WeChat: scan code  ·  Email: 1227888560@qq.com</string>
     <string name="halo_contact_heading_email">Contact: WeChat / Douyin / Xiaohongshu · 1227888560@qq.com</string>
     <string name="aerial_source_about">Videos from Apple; thumbnail catalogue references Aerial Views (https://github.com/theothernt/AerialViews). Rights belong to their respective owners.</string>
+    <string name="family_session_action">По истечении сеанса</string>
+    <string name="family_session_quiz">Ответить на вопросы</string>
+    <string name="family_session_rest">Сделать перерыв</string>
+    <string name="family_session_minutes">Сеанс (минуты)</string>
+    <string name="family_rest_minutes">Перерыв (минуты)</string>
+    <string name="kids_minutes_range">Введите от 1 до %d минут.</string>
+    <string name="weather_current_temperature">Сейчас %1$d °C</string>
     <string name="quiz_interval">Quiz interval (minutes)</string>
     <string name="elder_reminder">Rest reminder (minutes)</string>
     <string name="quiz_reward_max">Maximum reward (minutes)</string>
@@ -639,7 +650,7 @@ WeChat: scan code  ·  Email: 1227888560@qq.com</string>
     <string name="halo_guard_restore_missing">Нет разрешения на автовосстановление. Включите специальные возможности; если защита отключается, следуйте QR-инструкции ADB.</string>
     <string name="halo_guard_repair">Переподключить защиту</string>
     <string name="halo_guard_restricted">О приложении: разрешить ограниченные настройки</string>
-    <string name="focus_classic_glass_slide">Классическое стекло</string>
+    <string name="focus_classic_glass_slide">Стекло с рамкой</string>
     <string name="flip_seconds_style">Вид секунд</string>
     <string name="flip_seconds_numeric">Цифры секунд</string>
     <string name="flip_seconds_colon">Мигающее двоеточие</string>
@@ -679,4 +690,11 @@ WeChat: scan code  ·  Email: 1227888560@qq.com</string>
     <string name="a11y_delete">Удалить</string>
     <string name="aerial_quality_4k_trial">Проба 4K SDR</string>
     <string name="aerial_quality_4k_trial_hint">На этом устройстве режим «Авто» использует 1080p. 4K SDR можно попробовать вручную. При сбое включится 1080p.</string>
+    <string name="quiz_daily_limit">Продления просмотра за ответы в день</string>
+    <string name="quiz_daily_limit_count">%1$d раз</string>
+    <string name="quiz_daily_limit_used">Продления просмотра за ответы на сегодня исчерпаны</string>
+    <string name="quiz_daily_limit_parent">Попросите родителя ввести PIN-код и изменить лимит или разрешить просмотр.</string>
+    <string name="phone_rotate_link">Обновить ссылку</string>
+    <string name="pin_cooldown">Слишком много попыток. Попробуйте позже.</string>
+    <string name="weather_unknown">Погода неизвестна</string>
 </resources>

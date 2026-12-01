@@ -22,8 +22,8 @@ android {
         // Android 5.0. Compose 1.10 and later need 6.0, so the Compose BOM below stays on 1.9.
         minSdk = 21
         targetSdk = 34
-        versionCode = 278
-        versionName = "3.5.2"
+        versionCode = 315
+        versionName = "4.0"
         buildConfigField("String", "HALO_CERT", "\"ed28a19770dac5f926e7adf27224f05dd07d1a6dd54af89fc663bbcf102c41dd\"")
 
         // `./gradlew -Pdiag ...`: a build for one reporter's TV whose logcat shows no app lines;

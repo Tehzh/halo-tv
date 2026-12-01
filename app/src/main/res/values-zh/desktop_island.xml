@@ -11,7 +11,7 @@
     <string name="island_access">通知使用权</string>
     <string name="island_access_on">已授权</string>
     <string name="island_access_off">未授权</string>
-    <string name="island_access_hint">要显示音乐，请在通知使用权中允许「Halo TV 桌面守护」，并选择音乐应用。仅显示所选应用正在播放的内容，应用不支持系统媒体会话时不会显示。</string>
+    <string name="island_access_hint">请在通知使用权中允许「Halo TV 桌面守护」。灵动岛会从你选中的音乐 App 中显示播放状态，App 需支持系统媒体会话。</string>
     <string name="island_access_manual">请到电视系统设置的「特殊应用权限」查找「通知使用权」，并允许「Halo TV 桌面守护」。电视没有此设置时，音乐胶囊不会显示。</string>
     <string name="island_transfers">手机素材传输</string>
     <string name="island_updates">更新下载</string>
@@ -26,4 +26,7 @@
     <string name="island_position_center">居中</string>
     <string name="island_position_right">右上</string>
     <string name="island_position_left">左下</string>
+    <string name="island_sources_selected">已选 %1$d 个 App</string>
+    <string name="island_sources_hint">可多选，优先显示正在播放的音乐。</string>
+    <string name="island_sources_done">完成</string>
 </resources>

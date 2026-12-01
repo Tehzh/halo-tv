@@ -10,15 +10,12 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import app.orchard.tv.BuildConfig
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
  * Tiles as drawn at an earlier start, one file per app, so a cold start shows them at once. Drawing
@@ -31,7 +28,15 @@ import java.util.Locale
  */
 object TileDiskCache {
     private const val TAG = "AerialTiles"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // The largest banner the factory draws is 1776 x 999 (twice the maximum tile width).
+    private const val MAX_PNG_BYTES = 8 * 1024 * 1024
+    private const val MAX_WIDTH = 2048
+    private const val MAX_HEIGHT = 1152
+    // Serialize both writes and removals in submission order. Readers see the old or new
+    // complete file via rename, and never wait for another package's PNG compression.
+    private val mutations = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "HaloTV-TileCache").apply { isDaemon = true }
+    }
     private lateinit var dir: File
 
     fun init(context: Context) {
@@ -60,8 +65,14 @@ object TileDiskCache {
                 fun image(): Bitmap? {
                     val size = input.readInt()
                     if (size == 0) return null
+                    // This stream wraps a local file: available() includes buffered and unread file bytes.
+                    require(size in 1..MAX_PNG_BYTES && size <= input.available()) { "invalid picture length" }
                     val bytes = ByteArray(size).also(input::readFully)
-                    return BitmapFactory.decodeByteArray(bytes, 0, size) ?: error("undecodable picture")
+                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, size, options)
+                    require(options.outWidth in 1..MAX_WIDTH && options.outHeight in 1..MAX_HEIGHT) { "invalid picture dimensions" }
+                    options.inJustDecodeBounds = false
+                    return BitmapFactory.decodeByteArray(bytes, 0, size, options) ?: error("undecodable picture")
                 }
                 val back = image() ?: return null
                 val fore = image()
@@ -86,9 +97,9 @@ object TileDiskCache {
     /** Keeps [art] for the next start, in the background. */
     fun write(pkg: String, key: String, label: String, art: TileArt) {
         if (!::dir.isInitialized) return
-        scope.launch {
+        mutations.execute {
+            val tmp = File(dir, "$pkg.tmp")
             runCatching {
-                val tmp = File(dir, "$pkg.tmp")
                 DataOutputStream(tmp.outputStream().buffered()).use { out ->
                     out.writeUTF(key)
                     out.writeUTF(label)
@@ -99,20 +110,24 @@ object TileDiskCache {
                             out.writeInt(0)
                             continue
                         }
-                        val png = ByteArrayOutputStream().also { image.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        val png = ByteArrayOutputStream()
+                        check(image.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, png) && png.size() in 1..MAX_PNG_BYTES) {
+                            "could not encode picture"
+                        }
                         out.writeInt(png.size())
                         png.writeTo(out)
                     }
                 }
-                if (!tmp.renameTo(file(pkg))) tmp.delete()
+                check(tmp.renameTo(file(pkg))) { "could not replace cached tile" }
             }.onFailure { Log.w(TAG, "could not keep the tile of $pkg", it) }
+            tmp.delete()
         }
     }
 
     /** Drops the files of apps no longer listed. */
     fun keepOnly(packages: Set<String>) {
         if (!::dir.isInitialized) return
-        scope.launch {
+        mutations.execute {
             dir.listFiles()?.forEach { f ->
                 if (f.name.removeSuffix(".tile").removeSuffix(".tmp") !in packages) f.delete()
             }

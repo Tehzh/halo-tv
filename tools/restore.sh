@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# This is the retained upstream Aerial workflow. HaloTV has a distinct package and launcher guard.
+if [ "${HALO_USE_UPSTREAM_AERIAL:-}" != "1" ]; then
+    echo "这是上游 Aerial 脚本。HaloTV 安装请看 README.md；独立版守护诊断请用 tools/halo-guard.sh。" >&2
+    exit 2
+fi
 # Give Home back to the TV's own launcher.
 #
 #   TV=<tv-ip> tools/restore.sh              # stop taking over Home, keep Aerial installed

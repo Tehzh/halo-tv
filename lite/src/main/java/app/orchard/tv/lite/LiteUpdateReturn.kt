@@ -44,6 +44,7 @@ internal object LiteUpdateReturn {
 class LiteUpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        LegacyInstallerFile.afterReplacement(context)
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         @Suppress("DEPRECATION")
         val awake = if (Build.VERSION.SDK_INT >= 20) pm?.isInteractive else pm?.isScreenOn

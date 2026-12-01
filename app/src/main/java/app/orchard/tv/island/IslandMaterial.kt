@@ -33,9 +33,10 @@ internal data class IslandSurface(
     val dockTint: () -> Color = { Color(NEUTRAL_DOCK_TINT) },
 )
 
-internal fun Modifier.islandMaterial(surface: IslandSurface, area: Rect, focused: Boolean): Modifier = drawWithCache {
+internal fun Modifier.islandMaterial(surface: IslandSurface, bounds: androidx.compose.runtime.State<Rect?>, focused: Boolean): Modifier = drawWithCache {
     val image = surface.frost?.takeIf { surface.screen.width > 0f && surface.screen.height > 0f }
     val source = image?.let {
+        val area = bounds.value ?: return@let null
         val sx = it.width / surface.screen.width
         val sy = it.height / surface.screen.height
         val left = (area.left * sx).roundToInt().coerceIn(0, it.width - 1)

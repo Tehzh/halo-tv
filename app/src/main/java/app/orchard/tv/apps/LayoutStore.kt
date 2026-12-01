@@ -33,18 +33,22 @@ class LayoutStore(context: Context) {
      * for a folder from the apps in it that are installed and not hidden. A folder with none of
      * those shows no tile, but keeps its apps for when they come back.
      */
-    fun arrange(all: List<AppEntry>, folderTile: (Folder, List<AppEntry>) -> AppEntry): Arrangement {
+    @Synchronized fun arrange(all: List<AppEntry>, folderTile: (Folder, List<AppEntry>) -> AppEntry): Arrangement {
         val byKey = all.associateBy { it.key }
-        if (!initialized) {
+        if (!initialized && all.isNotEmpty()) {
             order = all.sortedWith(Defaults.comparator).map { it.key }
             hidden = Defaults.hidden(byKey.keys)
             initialized = true
+            save()
+        } else if (initialized) {
+            val known = order.toHashSet().apply { folders.values.forEach { addAll(it.apps) } }
+            val fresh = all.filter { it.key !in known }.sortedWith(Defaults.comparator)
+            // A missing package may just be updating. Preserve its slot until it comes back.
+            if (fresh.isNotEmpty()) {
+                order = order + fresh.map { it.key }
+                save()
+            }
         }
-        val known = order.toHashSet().apply { folders.values.forEach { addAll(it.apps) } }
-        val fresh = all.filter { it.key !in known }.sortedWith(Defaults.comparator).map { it.key }
-        // Keep keys of apps that are only temporarily missing (e.g. updating) so they return in place.
-        order = order + fresh
-        save()
         val contents = folders.mapValues { (_, f) -> f.apps.mapNotNull(byKey::get).filter { it.key !in hidden } }
         val home = order.mapNotNull { key ->
             val folder = folderOf(key)
@@ -55,10 +59,10 @@ class LayoutStore(context: Context) {
         return Arrangement(home, contents, inAnyOrder.mapNotNull(byKey::get).filter { it.key in hidden })
     }
 
-    fun folders(): List<Folder> = order.mapNotNull(::folderOf)
+    @Synchronized fun folders(): List<Folder> = order.mapNotNull(::folderOf)
 
     /** Apps whose artwork the 1.56 home preloads before the rest on a cold start. */
-    fun leading(tiles: Int, installed: Set<String>): Set<String> = buildSet {
+    @Synchronized fun leading(tiles: Int, installed: Set<String>): Set<String> = buildSet {
         var n = 0
         for (key in order) {
             if (n >= tiles) break
@@ -75,13 +79,13 @@ class LayoutStore(context: Context) {
     }
 
     /** The folder [key] is in, if any. */
-    fun folderHolding(key: String): Folder? = folders.values.firstOrNull { key in it.apps }
+    @Synchronized fun folderHolding(key: String): Folder? = folders.values.firstOrNull { key in it.apps }
 
     /**
      * Puts [key] into folder [id], at its end, or into a new folder called [newName] that takes
      * the app's place on Home. Returns the folder's id.
      */
-    fun putInFolder(key: String, id: String?, newName: String): String {
+    @Synchronized fun putInFolder(key: String, id: String?, newName: String): String {
         val list = order.toMutableList()
         // A new folder takes the app's place, or sits beside the folder the app comes from.
         val at = list.indexOf(key).takeIf { it >= 0 }
@@ -103,7 +107,7 @@ class LayoutStore(context: Context) {
     }
 
     /** Takes [key] out of its folder and puts it on Home just after the folder. */
-    fun takeOutOfFolder(key: String) {
+    @Synchronized fun takeOutOfFolder(key: String) {
         val folder = folderHolding(key) ?: return
         val list = order.toMutableList()
         takeOut(key, list)
@@ -115,7 +119,7 @@ class LayoutStore(context: Context) {
     }
 
     /** Moves [key] onto the slot of [target] inside the folder that holds them both. */
-    fun moveInFolder(key: String, target: String) {
+    @Synchronized fun moveInFolder(key: String, target: String) {
         if (key == target) return
         val folder = folderHolding(key)?.takeIf { target in it.apps } ?: return
         val list = folder.apps.toMutableList()
@@ -127,14 +131,14 @@ class LayoutStore(context: Context) {
         save()
     }
 
-    fun renameFolder(id: String, name: String) {
+    @Synchronized fun renameFolder(id: String, name: String) {
         val folder = folders[id] ?: return
         folders = folders + (id to folder.copy(name = name))
         save()
     }
 
     /** Ungroups folder [id]: its apps take its place on Home, in the folder's order. */
-    fun ungroup(id: String) {
+    @Synchronized fun ungroup(id: String) {
         val folder = folders[id] ?: return
         val list = order.toMutableList()
         val at = list.indexOf(folder.key)
@@ -161,14 +165,14 @@ class LayoutStore(context: Context) {
         folders = folders - empty.map { it.id }.toSet()
     }
 
-    fun hide(key: String) { hidden = hidden + key; save() }
-    fun unhide(key: String) { hidden = hidden - key; save() }
+    @Synchronized fun hide(key: String) { hidden = hidden + key; save() }
+    @Synchronized fun unhide(key: String) { hidden = hidden - key; save() }
 
     /**
      * Moves [key] onto the slot of [target] among the visible tiles, shifting the ones in between,
      * the way tvOS reflows its grid while an app is being moved.
      */
-    fun move(key: String, target: String) {
+    @Synchronized fun move(key: String, target: String) {
         if (key == target) return
         val list = order.toMutableList()
         val from = list.indexOf(key)
@@ -237,7 +241,7 @@ private object Defaults {
         { it.label.lowercase() },
     )
 
-    fun hidden(installed: Set<String>): Set<String> = buildSet {
+    @Synchronized fun hidden(installed: Set<String>): Set<String> = buildSet {
         // Xiaomi's own settings app covers everything AOSP settings does, and more.
         if ("com.xiaomi.mitv.settings" in installed) add("com.android.tv.settings")
     }

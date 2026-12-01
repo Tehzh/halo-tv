@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
@@ -112,14 +113,18 @@ import kotlin.random.Random
  * from it. Home fades away around it (HomeScreen, whose clock becomes the screensaver's).
  */
 @Composable
-fun Screensaver(visible: Boolean, apps: List<AppEntry>, now: LocalDateTime, skips: ScreensaverSkips, carry: SaverCarry? = null) {
+fun Screensaver(visible: Boolean, apps: List<AppEntry>, clockNow: State<LocalDateTime>, skips: ScreensaverSkips, carry: SaverCarry? = null, startingPicture: ImageBitmap? = null) {
+    // The video surface is composed separately by the TV. Fading its parent could reveal Home's
+    // clock and Dock a second time before the first video frame on the TCL.
+    val filmSurface = Wallpapers.screensaver == ScreensaverMode.Videos || Wallpapers.screensaver == ScreensaverMode.Aerial
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(if (carry is SaverCarry.Film || carry is SaverCarry.Video) 0 else if (Wallpapers.moves()) 240 else 1200, easing = Motion.EaseOut)),
+        enter = fadeIn(tween(if (filmSurface) 0 else if (Wallpapers.moves()) 240 else 1200, easing = Motion.EaseOut)),
         // Leaves quickly: the viewer pressed a key and wants Home back.
         exit = fadeOut(tween(if (Wallpapers.moves() && !saverRetainsWallpaper(Wallpapers.screensaver)) 0 else 220, easing = Motion.EaseOut)),
         modifier = Modifier.fillMaxSize(),
     ) {
+        val now by clockNow
         // Follows Home while up (the film may fail and hand over to the screensaver's own), and
         // stays as it was through the fade out, so leaving does not start a player.
         val held = remember { mutableStateOf(carry) }
@@ -139,18 +144,18 @@ fun Screensaver(visible: Boolean, apps: List<AppEntry>, now: LocalDateTime, skip
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             when (Wallpapers.screensaver) {
                 ScreensaverMode.Aerial -> if (aerialFailed) UnavailableSaver(R.string.saver_online_unavailable) { aerialFailed = false } else AerialSaver(
-                    now, skips.steps, onUnavailable = { aerialFailed = true }, startAt = remember {
+                    now, skips.steps, onUnavailable = { aerialFailed = true }, startingPicture = startingPicture, startAt = remember {
                         // A paused wallpaper film still holds the decoder (one 4K decoder, MiTV-MFTR0).
                         LiveFilm.onHome?.letDecoderGo()
                         app.orchard.tv.ui.home.HomeVideo.onHome?.letDecoderGo()
                         AerialStart.start(context)
                     },
                 )
-                ScreensaverMode.Bing -> BingPhotoSaver(now, skips.steps)
+                ScreensaverMode.Bing -> BingPhotoSaver(now, skips.steps, startingPicture)
                 ScreensaverMode.Photos -> PhotoSaver(now, skips.steps, remember { Wallpapers.screensaverPicture() })
                 ScreensaverMode.Clock, ScreensaverMode.System -> ClockSaver(apps, now)
                 ScreensaverMode.FlipClock -> FlipClockSaver(now)
-                ScreensaverMode.Videos -> if (videosFailed) UnavailableSaver(R.string.saver_local_unavailable) { videosFailed = false } else VideoSaver(skips.steps, leaving = !visible, onUnavailable = { videosFailed = true })
+                ScreensaverMode.Videos -> if (videosFailed) UnavailableSaver(R.string.saver_local_unavailable) { videosFailed = false } else VideoSaver(skips.steps, startingPicture, leaving = !visible, onUnavailable = { videosFailed = true })
             }
         }
     }
@@ -293,7 +298,7 @@ object AerialStart {
         val (id, at) = if (AerialSet.due(context)) AerialSet.nextNew(context).id to 0L
             else live?.spot()?.let { (id, at) -> id to at + if (live.moving) leadMs else 0L } ?: Wallpapers.liveSpot() ?: return
         val film = Aerials.all(context).firstOrNull { it.id == id } ?: return
-        AerialStream.prepareStart(context, film, quality, aerialsOverHttp, at)
+        AerialStream.prepareStart(context, film, quality, at)
         // And the frame it starts on, as Home's picture to come back on (issue #1238).
         if (Wallpapers.selectedId == Wallpapers.LIVE) SaverFrames.prepareAhead(context, id, at)
     }
@@ -380,15 +385,20 @@ private fun Labels(
         // Laid out at Home's size and scaled up, as Home's own clock is when it is carried here
         // (HomeChrome's toSaverClock): laid out at the large size, the digits' advances came out
         // wider than in the carried one, and the spacing grew when this clock took over with the
-        // first photo (Google TV, Android 14, issue #1646).
+        // first photo (Google TV, Android 14, issue #1646). With the large clock on Home, its own
+        // cut and tracking (Type.Clock), laid out at 104sp: in the small clock's open tracking the
+        // digits still spread apart a minute in on 2.15, when the first photo came (the reporter's
+        // photos, same TV).
+        val large = AerialSettings.largeClock
+        val laidOut = if (large) Type.Clock.fontSize else Type.Title.fontSize
         if (time > 0f && AerialSettings.screensaverClock) BasicText(
             timeText(now),
-            style = SaverClockStyle.copy(fontSize = Type.Title.fontSize),
+            style = if (large) Type.Clock.copy(color = SaverClockStyle.color) else SaverClockStyle.copy(fontSize = laidOut),
             modifier = Modifier
                 .align(if (AerialSettings.clockRight) Alignment.TopEnd else Alignment.TopStart)
                 .padding(top = SaverClockTop, start = SaverClockSide, end = SaverClockSide)
                 .graphicsLayer {
-                    val s = SaverClockStyle.fontSize.toPx() / Type.Title.fontSize.toPx()
+                    val s = SaverClockStyle.fontSize.toPx() / laidOut.toPx()
                     transformOrigin = TransformOrigin(if (AerialSettings.clockRight) 1f else 0f, 0f)
                     scaleX = s
                     scaleY = s
@@ -448,7 +458,6 @@ internal val SaverClockSide = 56.dp
  * minute (34 s on TCL 75S365C). Those versions start on HTTP. From 7.0 on this is set for the rest of
  * the process once a film fails over HTTPS.
  */
-private var aerialsOverHttp by mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.N)
 
 /**
  * The quality a decoder gave up on, for the rest of the process: the screensaver then starts one
@@ -470,6 +479,7 @@ private fun AerialSaver(
     steps: SharedFlow<Int>,
     onUnavailable: () -> Unit,
     startAt: Pair<String, Long>? = null,
+    startingPicture: ImageBitmap? = null,
 ) {
     val context = LocalContext.current
     val chosen = AerialSettings.aerialQuality
@@ -515,12 +525,19 @@ private fun AerialSaver(
     // Black veil that lifts once the film is actually moving, and drops when the viewer skips.
     // Quickly in Dolby Vision: the TV has gone black already as it changed mode, and 1.5 s more of
     // black on top read as the screensaver being slow to start (owner, 2026-10-29).
-    val liftMs = if (quality == AerialQuality.DolbyVision) DV_LIFT_MS else 1500
-    val veil by animateFloatAsState(if (playing) 0f else 1f, tween(if (playing) liftMs else 400), label = "veil")
+    var firstReveal by remember { mutableStateOf(true) }
+    val poster = startingPicture.takeIf { firstReveal && quality != AerialQuality.DolbyVision }
+    val liftMs = when {
+        quality == AerialQuality.DolbyVision -> DV_LIFT_MS
+        poster != null -> 260
+        else -> 1500
+    }
+    val veil by animateFloatAsState(if (playing) 0f else 1f, tween(if (playing) liftMs else 400),
+        label = "veil", finishedListener = { if (it == 0f) firstReveal = false })
 
     fun load(at: Int, fromMs: Long = 0L) {
         playback.open(chosen, quality, fallbackReason)
-        player.setMediaItems(films.map { AerialStream.mediaItem(it, quality, aerialsOverHttp) }, at, fromMs)
+        player.setMediaItems(films.map { AerialStream.mediaItem(it, quality) }, at, fromMs)
         player.prepare()
         player.playWhenReady = true
     }
@@ -554,7 +571,7 @@ private fun AerialSaver(
         val new = AerialSet.addNew(context)
         val at = player.currentMediaItemIndex + 1
         films.add(at, new)
-        player.addMediaItem(at, AerialStream.mediaItem(new, quality, aerialsOverHttp))
+        player.addMediaItem(at, AerialStream.mediaItem(new, quality))
         playing = false
         player.seekTo(at, 0L)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
@@ -600,13 +617,7 @@ private fun AerialSaver(
                     lowerAfterFailure(error.errorCodeName, rememberCap = true)
                     return
                 }
-                // Apple's video host chains to Apple Root CA, which Android does not ship. From 7.0 on
-                // network_security_config trusts it for this host; 5.0 and 6.0 ignore that file and
-                // start on HTTP. The same files are served over plain HTTP; try that before giving up.
-                if (!aerialsOverHttp) {
-                    aerialsOverHttp = true
-                    load(player.currentMediaItemIndex, player.currentPosition)
-                } else if (quality == AerialQuality.Uhd) {
+                if (quality == AerialQuality.Uhd) {
                     lowerAfterFailure(error.errorCodeName, rememberCap = false)
                     return
                 } else {
@@ -670,12 +681,11 @@ private fun AerialSaver(
     // from this moment with one request to Apple.
     LaunchedEffect(playing, index) {
         val home = AerialFormats.forWallpaper(context)
-        if (playing && overLive && home != quality) AerialStream.prepareSeek(context, film, home, aerialsOverHttp)
+        if (playing && overLive && home != quality) AerialStream.prepareSeek(context, film, home)
     }
 
-    // A picture wallpaper is not carried into the aerial screensaver: the two cannot blend (another
-    // plane, Dolby Vision or HDR on the film), and holding the picture until the film moved kept
-    // Home's wallpaper on screen for seconds (Xiaomi MiTV-MFTR0, 1.61 to 1.63).
+    // Keep the decoder surface present from the first layout. Only the first SDR reveal
+    // uses Home's cached image. Later skips and Dolby Vision retain their own veil.
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
@@ -690,7 +700,9 @@ private fun AerialSaver(
         },
         onRelease = { player.clearVideoSurfaceView(it.surface) },
     )
-    Box(Modifier.fillMaxSize().graphicsLayer { alpha = veil }.background(Color.Black))
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = veil }.background(Color.Black)) {
+        if (poster != null) SaverPoster(poster)
+    }
     Labels(if (playing) caption ?: film.captionAt(((if (index == 0) firstAtMs else 0L) / 1000).toInt()) else null, now, shade = false)
 }
 
@@ -709,7 +721,7 @@ private const val STALL_MS = 8_000L
 
 /** Only alive inside the saver. One cached photo, never added to the owner's photo library. */
 @Composable
-private fun BingPhotoSaver(now: LocalDateTime, steps: SharedFlow<Int>) {
+private fun BingPhotoSaver(now: LocalDateTime, steps: SharedFlow<Int>, startingPicture: ImageBitmap?) {
     val context = LocalContext.current
     var image by remember { mutableStateOf<ImageBitmap?>(null) }
     var credit by remember { mutableStateOf("") }
@@ -752,7 +764,7 @@ private fun BingPhotoSaver(now: LocalDateTime, steps: SharedFlow<Int>) {
         slide++
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        Dissolve(image, durationMs = 900, easing = Motion.EaseOut, modifier = Modifier.fillMaxSize(), label = "bing-saver") { frame ->
+        Dissolve(image ?: startingPicture, durationMs = 900, easing = Motion.EaseOut, modifier = Modifier.fillMaxSize(), label = "bing-saver") { frame ->
             if (frame != null) androidx.compose.foundation.Image(frame, contentDescription = null,
                 modifier = Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
         }

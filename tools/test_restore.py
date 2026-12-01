@@ -38,7 +38,7 @@ case "$*" in
 esac
 ''')
             adb.chmod(0o755)
-            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
+            env = dict(os.environ, HALO_USE_UPSTREAM_AERIAL='1', PATH=str(root) + os.pathsep + os.environ['PATH'],
                        TV='example.invalid', CALL_LOG=str(log),
                        LISTENERS=listeners, CMD_STATUS=str(cmd_status))
             for name in ('SHELLOPTS', 'BASHOPTS', 'BASH_ENV', 'POSIXLY_CORRECT'):

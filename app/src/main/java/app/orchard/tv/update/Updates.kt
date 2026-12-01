@@ -32,6 +32,7 @@ import app.orchard.tv.system.DiagLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -66,7 +67,7 @@ object Updates {
      * (issue #390). Any advancing download remains valid, including slow home networks.
      */
     private const val STALL_MS = 60_000L
-    private const val STALL_BYTES = 1L
+    private const val STALL_BYTES = 4096L
     const val CONTROL_CENTER_MAX_AGE_MS = RETRY_MS
 
     /** This build's version, e.g. "1.17" (the guard build's "-guard" left off). */
@@ -88,7 +89,15 @@ object Updates {
     var notes by mutableStateOf<List<ReleaseNotes>>(emptyList()); private set
 
     /** Where an install started from Control Center has got to. */
-    var install by mutableStateOf<Install>(Install.Idle); private set
+    var readyAt = 0L
+        private set
+    private var installState by mutableStateOf<Install>(Install.Idle)
+    var install: Install
+        get() = installState
+        private set(value) {
+            if (value == Install.Ready && installState != Install.Ready) readyAt = SystemClock.elapsedRealtime()
+            installState = value
+        }
     var downloaded by mutableStateOf(false); private set
 
     private lateinit var prefs: SharedPreferences
@@ -113,18 +122,28 @@ object Updates {
         val release = Release(version, url, "", mirrorApkUrl, expectedSha, expectedCode)
         val key = "$version:${expectedCode ?: 0}"
         val now = System.currentTimeMillis()
-        if (prefs.getString("auto_attempt_key", null) == key && now - prefs.getLong("auto_attempt_time", 0) < 60 * 60_000L) return
-        if (!canInstall(appContext) || LegacyUpdateStorage.needsPermission(appContext)) return
+        if (prefs.getString("auto_attempt_key", null) == key && withinUpdateWindow(now, prefs.getLong("auto_attempt_time", 0), 60 * 60_000L)) return
+        if (!canInstall(appContext)) return
         prefs.edit { putString("auto_attempt_key", key); putLong("auto_attempt_time", now) }
         install = Install.Downloading(0f)
         scope.launch {
             val file = apkFile(appContext)
             val result = withContext(Dispatchers.IO) {
-                runCatching { validDownload(appContext, file, release) ?: downloadFrom(appContext, file, release) }.getOrNull()
+                runCatching {
+                    validDownload(appContext, file, release)
+                        ?: downloadFrom(appContext, file, release, acceptUnlistedTestApk = false)
+                }.getOrNull()
             }
-            val verified = result != null && withContext(Dispatchers.IO) { validDownload(appContext, file, release) != null }
-            if (!verified) install = Install.Failed(Failure.Download)
-            else {
+            // Validation already ran during cache lookup or download. A newer feed may have
+            // arrived meanwhile: the completed APK is ready only for the offer it belongs to.
+            if (!isCurrentOffer(release)) {
+                downloaded = retainedApkUsable(appContext, file)
+                install = Install.Idle
+                maybeAutoDownload()
+            } else if (result == null) {
+                downloaded = retainedApkUsable(appContext, file)
+                install = Install.Failed(Failure.Download)
+            } else {
                 downloaded = true
                 install = Install.Ready
                 autoPromptPending = true
@@ -158,24 +177,17 @@ object Updates {
         prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         app.orchard.tv.announcements.Announcements.init(context, BuildConfig.FLAVOR, current, BuildConfig.VERSION_CODE.toLong())
         autoDownload = prefs.getBoolean("auto_download", false)
-        // Do not keep a version cached from an older update repository.
-        if (prefs.getString("source", null) != SOURCE_ID) {
-            prefs.edit {
-                remove("latest"); remove("apk_url"); remove("checked_at"); remove("release_body")
-                remove("mirror_url"); remove("apk_sha"); remove("apk_code")
-                putString("source", SOURCE_ID)
-            }
-        }
+        prepareOfferCache(prefs, BuildConfig.FLAVOR)
         availableApkUrl = prefs.getString("apk_url", null)
         mirrorApkUrl = prefs.getString("mirror_url", null)
-        expectedSha = prefs.getString("apk_sha", null)
+        expectedSha = prefs.getString("apk_sha", null)?.takeIf { it.matches(Regex("[a-f0-9]{64}")) }
         expectedCode = prefs.getLong("apk_code", 0).takeIf { it > 0 }
-        available = prefs.getString("latest", null)?.takeIf { newerRelease(it, expectedCode) }
+        available = prefs.getString("latest", null)?.takeIf { expectedSha != null && newerRelease(it, expectedCode) }
         loadNotes()
         val cachedRelease = available?.let { v -> availableApkUrl?.let { Release(v, it, "", mirrorApkUrl, expectedSha, expectedCode) } }
         if (cachedRelease != null) scope.launch {
             val valid = withContext(Dispatchers.IO) { runCatching { validDownload(appContext, apkFile(appContext), cachedRelease) != null }.getOrDefault(false) }
-            if (valid && install == Install.Idle && available == cachedRelease.version && expectedCode == cachedRelease.code) {
+            if (valid && install == Install.Idle && isCurrentOffer(cachedRelease)) {
                 downloaded = true
                 install = Install.Ready
                 autoPromptPending = autoDownload
@@ -184,10 +196,30 @@ object Updates {
         }
         // A download left from an install that has since finished or been given up.
         scope.launch(Dispatchers.IO) {
-            apkFile(context).takeIf { System.currentTimeMillis() - it.lastModified() > 7 * 24 * 60 * 60 * 1000L }?.delete()
+            if (cachedRelease == null) apkFile(context).takeIf {
+                System.currentTimeMillis() - it.lastModified() > 7 * 24 * 60 * 60 * 1000L
+            }?.delete()
             File(context.cacheDir, "phone-update").listFiles()?.forEach {
                 if (System.currentTimeMillis() - it.lastModified() > 60 * 60 * 1000L) it.delete()
             }
+        }
+    }
+
+    internal fun prepareOfferCache(store: SharedPreferences, flavor: String) {
+        val sameSource = store.getString("source", null) == SOURCE_ID
+        val last = store.getString("latest", null)
+        val savedEdition = store.getString("offer_edition", null)
+        if (sameSource && savedEdition == flavor) return
+        val sameLegacyEdition = sameSource && savedEdition == null && last != null &&
+            store.getString("apk_url", null) == "$WEBSITE/updates/HaloTV-$last-$flavor.apk"
+        store.edit {
+            if (!sameLegacyEdition) {
+                remove("latest"); remove("apk_url"); remove("checked_at"); remove("release_body")
+                remove("mirror_url"); remove("apk_sha"); remove("apk_code")
+                remove("auto_attempt_key"); remove("auto_attempt_time")
+            }
+            putString("source", SOURCE_ID)
+            putString("offer_edition", flavor)
         }
     }
 
@@ -200,20 +232,21 @@ object Updates {
         app.orchard.tv.announcements.Announcements.check(force, maxAgeMs, networkCameUp)
         if (!started || checkState == Check.Checking) return
         val now = System.currentTimeMillis()
-        if (!force && now - prefs.getLong("checked_at", 0) < maxAgeMs) return
-        if (!force && !networkCameUp && now - lastAttempt < RETRY_MS) return
+        if (!force && withinUpdateWindow(now, prefs.getLong("checked_at", 0), maxAgeMs)) return
+        if (!force && !networkCameUp && withinUpdateWindow(now, lastAttempt, RETRY_MS)) return
         lastAttempt = now
         checkState = Check.Checking
         scope.launch {
-            val latest = withContext(Dispatchers.IO) {
+            val fetched = withContext(Dispatchers.IO) {
                 runCatching { readWebsiteRelease() }.recoverCatching { readLatestRelease() }
                     .onFailure { Log.w(TAG, "could not check for a new version", it) }
                     .getOrNull()
             }
-            if (latest == null) {
+            if (fetched == null) {
                 checkState = Check.Failed
                 return@launch
             }
+            val latest = fetched.withCachedBuild(prefs.getString("latest", null), expectedSha, expectedCode)
             prefs.edit {
                 putString("latest", latest.version)
                 putString("apk_url", latest.apkUrl)
@@ -223,8 +256,9 @@ object Updates {
                 putLong("apk_code", latest.code ?: 0L)
                 putLong("checked_at", System.currentTimeMillis())
             }
-            if (available != latest.version || expectedCode != latest.code) {
+            if (!isCurrentOffer(latest)) {
                 downloaded = false
+                autoPromptPending = false
                 if (install == Install.Ready) install = Install.Idle
             }
             availableApkUrl = latest.apkUrl
@@ -252,11 +286,12 @@ object Updates {
 
     /** Whether version [a] comes after [b], comparing dotted numbers ("1.10" after "1.9"). */
     fun newer(a: String, b: String): Boolean {
-        val x = a.split('.').map { it.toIntOrNull() ?: 0 }
-        val y = Regex("\\d+").findAll(b).mapNotNull { it.value.toIntOrNull() }.toList()
+        fun parts(value: String) = Regex("\\d+").findAll(value.substringBefore('-')).map { it.value.toLongOrNull() ?: 0L }.toList()
+        val x = parts(a)
+        val y = parts(b)
         for (i in 0 until maxOf(x.size, y.size)) {
-            val d = x.getOrElse(i) { 0 } - y.getOrElse(i) { 0 }
-            if (d != 0) return d > 0
+            val order = x.getOrElse(i) { 0L }.compareTo(y.getOrElse(i) { 0L })
+            if (order != 0) return order > 0
         }
         return false
     }
@@ -264,7 +299,7 @@ object Updates {
     private fun newerRelease(version: String, code: Long?) =
         if (code != null) code > BuildConfig.VERSION_CODE && !newer(current, version) else newer(version, current)
 
-    private data class Release(
+    internal data class Release(
         val version: String,
         val apkUrl: String,
         val body: String,
@@ -272,7 +307,15 @@ object Updates {
         val sha256: String? = null,
         val code: Long? = null,
         val packageId: String = BuildConfig.APPLICATION_ID,
-    )
+    ) {
+        /** GitHub supplies a digest but no Android versionCode. Only reuse a code for identical bytes. */
+        fun withCachedBuild(versionOnDisk: String?, digest: String?, build: Long?): Release =
+            if (code == null && build != null && sha256 != null && sha256 == digest && version == versionOnDisk)
+                copy(code = build) else this
+    }
+
+    private fun isCurrentOffer(release: Release): Boolean =
+        available == release.version && expectedCode == release.code && expectedSha == release.sha256
 
     private fun readWebsiteRelease(): Release {
         val json = JSONObject(read("$WEBSITE/updates/independent.json"))
@@ -309,7 +352,7 @@ object Updates {
         // The metadata fallback must not turn off the website download route: the TV may
         // reach GitHub's API but not its release asset hosts (or vice versa).
         val digest = asset.optString("digest").removePrefix("sha256:")
-            .takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+            .takeIf { it.matches(Regex("[a-f0-9]{64}")) } ?: error("missing SHA-256")
         return Release(version, "$WEBSITE/updates/HaloTV-$version-${BuildConfig.FLAVOR}.apk",
             json.optString("body", "").take(16_000), mirrorUrl = url, sha256 = digest,
             packageId = BuildConfig.APPLICATION_ID)
@@ -371,6 +414,9 @@ object Updates {
     /** Whether this copy can update itself from the release at all. */
     fun canInstall(context: Context): Boolean = context.packageName == BuildConfig.APPLICATION_ID
 
+    fun needsInstallPermission(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()
+
     /**
      * Downloads this flavor's APK of the latest release and installs it. Android 9 and later, a
      * PackageInstaller session first (installBySession), as only a session can carry the dex
@@ -393,15 +439,10 @@ object Updates {
     private fun beginInstall(context: Context, upload: File?, compatible: Boolean = false) {
         if (Restricted.active || install is Install.Downloading || (install == Install.Opened && !compatible)) return
         // A second press while the first session's confirmation is awaited (#1004: two sessions).
-        if (awaiting != null) return
+        if (awaiting != null || install == Install.Waiting) return
         val app = context.applicationContext
         if (!canInstall(app)) { install = Install.Failed(Failure.NotOfficial); return }
-        if (LegacyUpdateStorage.needsPermission(app)) {
-            install = Install.NeedsStoragePermission
-            LegacyUpdateStorage.requestPermission(context)
-            return
-        }
-        if (!compatible && Build.VERSION.SDK_INT >= 26 && !app.packageManager.canRequestPackageInstalls()) {
+        if (!compatible && needsInstallPermission(app)) {
             // Xiaomi MiTV-MFTR0 has this page; TCL MT5879 does not (tools/install.sh grants it there).
             val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -429,24 +470,20 @@ object Updates {
         install = Install.Downloading(0f)
         scope.launch {
             val file = apkFile(app)
-            val ready = withContext(Dispatchers.IO) { runCatching {
+            val prepared = withContext(Dispatchers.IO) { runCatching {
                 // A download kept from a moment ago, when the owner backed out of the installer.
                 if (owned != null) {
                     try {
-                        if (validatePhoneApk(app, owned).error != null) null else runCatching {
-                            check(file.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
-                            owned.copyTo(file, overwrite = true)
-                            if (Build.VERSION.SDK_INT < 24) file.setReadable(true, false)
-                            verify(app, file)
-                        }.getOrNull()
+                        stageApk(file, write = { owned.copyTo(it, overwrite = true) }) { candidate ->
+                            checkedForInstall(app, candidate)
+                        }
                     } finally {
                         owned.delete()
                     }
                 } else if (compatible) {
                     // The staged file may have arrived by phone before the public feed changed.
                     // Recheck its full identity, but never replace it with a different download.
-                    val info = verify(app, file)
-                    info?.takeIf { validatePhoneApk(app, file, it).error == null }
+                    checkedForInstall(app, file)
                 } else {
                     val release = requested
                     release?.let { validDownload(app, file, it) } ?: downloadFrom(app, file, release)
@@ -454,17 +491,22 @@ object Updates {
             }.onFailure {
                 if (it is kotlinx.coroutines.CancellationException) throw it
                 Log.w(TAG, "Could not prepare update", it)
-            }.getOrNull() }
+            } }
+            val ready = prepared.getOrNull()
+            if (owned == null && !compatible && requested != null && !isCurrentOffer(requested)) {
+                downloaded = retainedApkUsable(app, file)
+                install = Install.Idle
+                maybeAutoDownload()
+                return@launch
+            }
             val failure = when {
+                prepared.exceptionOrNull() is UnofficialTestApk -> identityFailure(prepared.exceptionOrNull()?.message)
                 ready == null -> Failure.Download
-                ReleaseIdentity.error(app, ready) != null -> Failure.NotOfficial
-                versionCode(ready) < BuildConfig.VERSION_CODE -> Failure.NotNewer
-                else -> null
+                else -> identityFailure(ReleaseIdentity.error(app, ready))
             }
             if (failure != null) {
                 Log.w(TAG, "not installing: $failure")
-                if (failure != Failure.Download) file.delete()
-                downloaded = false
+                downloaded = retainedApkUsable(app, file)
                 install = Install.Failed(failure)
                 return@launch
             }
@@ -478,7 +520,20 @@ object Updates {
             // Persist only a validated update explicitly requested by the viewer, never auto-download
             // or background self-compilation. It survives the process replacement.
             UpdateReturn.noteInstall(app, versionCode(ready!!))
-            val opened = if (Build.VERSION.SDK_INT >= 28 && !compatible) installBySession(app, file) else openInstaller(context, app, file)
+            val opened = when {
+                Build.VERSION.SDK_INT >= 28 && !compatible -> installBySession(app, file)
+                Build.VERSION.SDK_INT >= 24 -> openInstaller(context, app, file)
+                !compatible && openInstaller(context, app, file) -> true
+                else -> {
+                    val handoff = withContext(Dispatchers.IO) { runCatching { LegacyInstallerFile.prepare(app, file) }.getOrNull() }
+                    if (!homeInFront || Restricted.active) {
+                        install = Install.Ready
+                        autoPromptPending = true
+                        return@launch
+                    }
+                    handoff != null && openInstaller(context, app, handoff, legacyPath = true)
+                }
+            }
             if (!opened) install = Install.Failed(Failure.Blocked)
         }
     }
@@ -498,23 +553,29 @@ object Updates {
      * Should a firmware refuse the metadata, the APK alone once more ([withDm]).
      */
     @RequiresApi(28)
-    private fun installBySession(app: Context, file: File, withDm: Boolean = true): Boolean = runCatching {
-        val dm = if (withDm) dexMetadata(file) else null
-        val id = commitSession(app, file, dm, Intent(app, UpdateResult::class.java).putExtra(EXTRA_WITH_DM, dm != null))
-        Log.i(TAG, "install session $id committed for ${file.length()} bytes, dex metadata ${dm?.size ?: "none"}")
-        DiagLog.i("update: session $id, dex metadata ${dm?.size ?: "none"}")
-        // Hisense VIDAA_TV / MT9655 (Android 14, #1162) also accepts sessions without answering.
-        // Silent updates need time to install and compile, not the short confirmation deadline.
-        val timeout = if (mayInstallSilently(app)) SILENT_INSTALL_TIMEOUT_MS else ANSWER_TIMEOUT_MS
-        awaitSession(app, id, timeout, "no answer from session $id")
-        true
-    }.getOrElse {
-        if (withDm) {
-            Log.w(TAG, "install session with dex metadata failed; without it", it)
-            installBySession(app, file, withDm = false)
-        } else {
-            Log.w(TAG, "no install session; opening the installer", it)
-            openInstaller(app, app, file)
+    internal suspend fun installBySession(app: Context, file: File, withDm: Boolean = true): Boolean {
+        var pendingId: Int? = null
+        return try {
+            withContext(Dispatchers.IO) {
+                val dm = if (withDm) dexMetadata(file) else null
+                val timeout = if (mayInstallSilently(app)) SILENT_INSTALL_TIMEOUT_MS else ANSWER_TIMEOUT_MS
+                val result = Intent(app, UpdateResult::class.java).putExtra(EXTRA_WITH_DM, dm != null)
+                val id = commitSession(app, file, dm, result) { openedId ->
+                    // Register before commit: some installers send their result immediately.
+                    kotlinx.coroutines.runBlocking(Dispatchers.Main.immediate) {
+                        pendingId = openedId
+                        awaitSession(app, openedId, timeout, "no answer from session $openedId")
+                    }
+                }
+                Log.i(TAG, "committed install session $id")
+                DiagLog.i("update: committed session $id")
+            }
+            true
+        } catch (failure: Exception) {
+            pendingId?.let(::stopAwaiting)
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            Log.w(TAG, "install session failed, withDm=$withDm", failure)
+            if (withDm) installBySession(app, file, withDm = false) else openInstaller(app, app, file)
         }
     }
 
@@ -540,7 +601,7 @@ object Updates {
 
     /** Writes [file] (and [dm] beside it) into a new install session and commits it; returns its id. */
     @RequiresApi(28)
-    private fun commitSession(app: Context, file: File, dm: ByteArray?, result: Intent): Int {
+    private fun commitSession(app: Context, file: File, dm: ByteArray?, result: Intent, beforeCommit: (Int) -> Unit = {}): Int {
         val installer = app.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             val target = verify(app, file)?.packageName ?: error("Unreadable install identity")
@@ -568,6 +629,7 @@ object Updates {
                 }
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
                 if (result.getIntExtra(EXTRA_SELF, 0) != SELF_AUTO) GuardSetup.noteInstallerOpened(app)
+                beforeCommit(id)
                 session.commit(PendingIntent.getBroadcast(app, id, result, flags).intentSender)
             }
         } catch (e: Exception) {
@@ -623,7 +685,7 @@ object Updates {
      */
     private fun mayInstallSilently(app: Context): Boolean = Build.VERSION.SDK_INT >= 31 && runCatching {
         app.packageManager.getInstallSourceInfo(app.packageName).installingPackageName == app.packageName
-    }.getOrDefault(true)
+    }.getOrDefault(false)
 
     /** From starting the confirmation page to Home pausing beneath it. */
     private const val CONFIRM_TIMEOUT_MS = 4_000L
@@ -707,7 +769,11 @@ object Updates {
                     Build.VERSION.SDK_INT >= 28 && file.isFile
                 ) {
                     Log.w(TAG, "install session refused the dex metadata ($message); without it")
-                    if (installBySession(app, file, withDm = false)) return
+                    install = Install.Waiting
+                    scope.launch {
+                        if (!installBySession(app, file, withDm = false)) install = Install.Failed(Failure.Blocked)
+                    }
+                    return
                 }
                 Log.w(TAG, "install session failed ($status, $message); opening the installer")
                 DiagLog.i("update: session failed ($status, $message); installer")
@@ -782,11 +848,7 @@ object Updates {
         if (awaiting == null && install !is Install.Downloading && install != Install.Ready) install = Install.Idle
     }
 
-    private fun apkFile(context: Context): File {
-        // Android 5 and 6 installers read a file:// URI, so there the APK sits where they can read it.
-        val dir = if (Build.VERSION.SDK_INT >= 24) context.cacheDir else context.externalCacheDir ?: context.cacheDir
-        return File(File(dir, "updates"), "aerial.apk")
-    }
+    private fun apkFile(context: Context) = File(File(context.cacheDir, "updates"), "aerial.apk")
 
     /**
      * For testing the whole update on a TV before a release (ConfigReceiver's update_test): the APK
@@ -794,48 +856,81 @@ object Updates {
      */
     @Volatile var testApk: File? = null
 
-    /** The website first (reachable in China), then GitHub. Returns the APK's info once it parses. */
-    private suspend fun downloadFrom(context: Context, file: File, release: Release?): PackageInfo? {
+    private class UnofficialTestApk(reason: String) : Exception(reason)
+    private fun identityFailure(reason: String?): Failure? = when (reason) {
+        null -> null
+        "not_newer" -> Failure.NotNewer
+        "unsupported" -> Failure.Blocked
+        else -> Failure.NotOfficial
+    }
+
+    private fun checkedForInstall(context: Context, file: File): PackageInfo? {
+        val info = verify(context, file) ?: return null
+        validatePhoneApk(context, file, info).error?.let { throw UnofficialTestApk(it) }
+        return info
+    }
+
+    /** The website first (reachable in China), then GitHub. A failed mirror leaves the ready file alone. */
+    internal suspend fun downloadFrom(
+        context: Context, file: File, release: Release?, acceptUnlistedTestApk: Boolean = true,
+    ): PackageInfo? {
         testApk?.takeIf { it.isFile }?.let { test ->
-            file.parentFile?.mkdirs()
-            test.copyTo(file, overwrite = true)
-            if (Build.VERSION.SDK_INT < 24) file.setReadable(true, false)
-            return verify(context, file)
+            return stageApk(file, release, write = { test.copyTo(it, overwrite = true) }) { candidate ->
+                if (acceptUnlistedTestApk) verify(context, candidate)?.also {
+                    ReleaseIdentity.error(context, it)?.let { reason -> throw UnofficialTestApk(reason) }
+                } else release?.let { validDownload(context, candidate, it) }
+            }
         }
         if (release == null) return null
         for (url in listOfNotNull(release.apkUrl, release.mirrorUrl).distinct()) {
-            val verified = runCatching {
-                download(url, file)
-                validDownload(context, file, release) ?: error("APK validation failed")
-            }.onFailure {
-                if (it is kotlinx.coroutines.CancellationException) throw it
-                Log.w(TAG, "update download failed from ${URL(url).host}", it)
-                file.delete()
-            }.getOrNull()
-            if (verified != null) return verified
+            try {
+                return stageApk(file, release, write = { candidate ->
+                    ResumableDownload.fetch(
+                        url = url, part = candidate, maxBytes = MAX_APK_BYTES,
+                        stallMs = STALL_MS, stallBytes = STALL_BYTES,
+                        now = { SystemClock.elapsedRealtime() },
+                        configure = { LegacyUpdateTls.configure(context, it) },
+                        progress = { percent -> withContext(Dispatchers.Main) { install = Install.Downloading(percent / 100f) } },
+                    )
+                }) { candidate -> validDownload(context, candidate, release) ?: error("APK validation failed") }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "update download failed from ${URL(url).host}", e)
+            }
         }
         return null
     }
 
-    private suspend fun download(url: String, file: File) {
+    /** All writers own Install.Downloading. Keep a parseable .apk suffix until same-directory rename. */
+    private suspend inline fun stageApk(
+        file: File, offer: Release? = null, write: (File) -> Unit, validate: (File) -> PackageInfo?,
+    ): PackageInfo? {
         val directory = checkNotNull(file.parentFile)
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create update directory: $directory" }
-        check(directory.canWrite()) { "Cannot write update directory: $directory" }
-        val part = File(directory, file.name + ".part")
+        val candidate = File(directory, "incoming.apk")
         try {
-            ResumableDownload.fetch(
-                url = url, part = part, maxBytes = MAX_APK_BYTES,
-                stallMs = STALL_MS, stallBytes = STALL_BYTES,
-                now = { SystemClock.elapsedRealtime() },
-                configure = { LegacyUpdateTls.configure(appContext, it) },
-                progress = { percent -> withContext(Dispatchers.Main) { install = Install.Downloading(percent / 100f) } },
-            )
-            if (!part.renameTo(file)) error("could not keep the download")
-            if (Build.VERSION.SDK_INT < 24) file.setReadable(true, false)
+            write(candidate)
+            val info = validate(candidate) ?: return null
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val replace = {
+                check(candidate.renameTo(file)) { "Cannot replace the downloaded APK" }
+                info
+            }
+            // Feed changes run on Main. Only the final comparison and rename share that turn.
+            return if (offer == null) replace() else withContext(Dispatchers.Main.immediate) {
+                if (isCurrentOffer(offer)) replace() else null
+            }
         } finally {
-            part.delete()
+            candidate.delete()
         }
     }
+
+    private fun installableApk(context: Context, file: File): PackageInfo? =
+        verify(context, file)?.takeIf { validatePhoneApk(context, file, it).error == null }
+
+    private suspend fun retainedApkUsable(context: Context, file: File): Boolean =
+        withContext(Dispatchers.IO) { runCatching { installableApk(context, file) != null }.getOrDefault(false) }
 
     private fun validDownload(context: Context, file: File, release: Release): PackageInfo? {
         val info = verify(context, file) ?: return null
@@ -887,19 +982,13 @@ object Updates {
         return info.takeIf { it.packageName == context.packageName }
     }
 
-    /** Missing signing data is never permission to install. */
-    private fun sameSigner(context: Context, apk: PackageInfo): Boolean {
-        val incoming = ApkSigners.current(apk) ?: return false
-        return incoming == ApkSigners.installed(context)
-    }
-
     @Suppress("DEPRECATION")
     private fun versionCode(info: PackageInfo): Long =
         if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
 
-    private fun openInstaller(context: Context, app: Context, file: File): Boolean {
+    private fun openInstaller(context: Context, app: Context, file: File, legacyPath: Boolean = false): Boolean {
         return runCatching {
-            val uri = if (Build.VERSION.SDK_INT >= 24) FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+            val uri = if (!legacyPath) FileProvider.getUriForFile(app, "${app.packageName}.files", file)
                 else Uri.fromFile(file)
             GuardSetup.noteInstallerOpened(app)
             for (intent in installerIntents(uri)) {

@@ -81,7 +81,34 @@ object Wallpapers {
     fun select(id: String) {
         selectionGeneration++
         selectedId = id
-        prefs.edit().putString("selected", id).apply()
+        prefs.edit().putString("selected", id).apply {
+            if (id == LATEST_DAILY) { remove("daily_override"); remove("daily_anchor") }
+        }.apply()
+    }
+
+    /** Manual next on the desktop. Group selections stay groups so their next scheduled turn still occurs. */
+    fun shuffle(): Boolean {
+        val pool = items
+        val current = resolve()?.id ?: "grad:$FALLBACK"
+        if (selectedId == ROTATE_PHOTOS) {
+            val photos = pool.filter { it.kind == WallpaperKind.Photo }
+            if (photos.size < 2) return false
+            val offset = prefs.getInt("photo_shuffle_offset", 0)
+            val next = (offset.toLong() + kotlin.random.Random.nextInt(1, photos.size)) % photos.size
+            prefs.edit().putInt("photo_shuffle_offset", next.toInt()).apply()
+            selectionGeneration++
+            return true
+        }
+        val kind = if (selectedId == LATEST_DAILY) WallpaperKind.Daily else resolve()?.kind
+        val alternatives = pool.filter { it.id != current }
+        val next = alternatives.filter { it.kind == kind }.randomOrNull()
+            ?: alternatives.randomOrNull() ?: return false
+        if (selectedId == LATEST_DAILY) {
+            val latest = pool.firstOrNull { it.kind == WallpaperKind.Daily }
+            prefs.edit().putString("daily_anchor", latest?.id.orEmpty()).putString("daily_override", next.id).apply()
+            selectionGeneration++
+        } else select(next.id)
+        return true
     }
 
     fun chooseScreensaver(mode: ScreensaverMode) {
@@ -91,9 +118,13 @@ object Wallpapers {
 
     /** The concrete wallpaper the selection points at today. */
     fun resolve(id: String = selectedId): Wallpaper? = when (id) {
-        LATEST_DAILY -> items.firstOrNull { it.kind == WallpaperKind.Daily }
+        LATEST_DAILY -> items.firstOrNull { it.kind == WallpaperKind.Daily }.let { latest ->
+            val pick = prefs.getString("daily_override", null)
+            if (pick != null && prefs.getString("daily_anchor", null) == latest?.id.orEmpty())
+                items.firstOrNull { it.id == pick } ?: latest else latest
+        }
         ROTATE_PHOTOS -> items.filter { it.kind == WallpaperKind.Photo }.sortedBy { it.id }.let { photos ->
-            if (photos.isEmpty()) resolve(LATEST_DAILY) else photos[(photoSlot() % photos.size).toInt()]
+            if (photos.isEmpty()) resolve(LATEST_DAILY) else photos[((photoSlot() + prefs.getInt("photo_shuffle_offset", 0)) % photos.size).toInt()]
         }
         else -> items.firstOrNull { it.id == id }
     }
@@ -117,8 +148,8 @@ object Wallpapers {
     }
 
     /** The key the baked backdrop is kept under: the picture, and its file's age. */
-    private fun bakeKey(): String {
-        val wp = resolve() ?: return "grad:$FALLBACK"
+    private fun bakeKey(wp: Wallpaper?): String {
+        if (wp == null) return "grad:$FALLBACK"
         val revision = if (wp.id == ONLINE) "@${prefs.getLong("online_revision", 0)}" else ""
         return wp.id + "@" + (fileFor(wp)?.lastModified() ?: 0) + revision
     }
@@ -200,13 +231,19 @@ object Wallpapers {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?) = size > 12
     }
 
+    /** Groups keep their selection ID while their visible photo changes. */
+    internal fun previewKey(id: String): String {
+        val picture = resolve(id)?.id ?: return id
+        return if (picture == ONLINE) "${picture}@${contentRevision(picture)}" else picture
+    }
+
     /** A 384×216 thumbnail, for Personalize and the phone page. Off the main thread. */
     fun thumbnail(id: String): Bitmap? {
-        synchronized(thumbs) { thumbs[id] }?.let { return it }
         val revision = pictureVersion
         val wp = resolve(id) ?: return null
+        synchronized(thumbs) { thumbs[wp.id] }?.let { return it }
         val b = picture(wp, 384, 216) ?: return null
-        synchronized(thumbs) { if (revision == pictureVersion) thumbs[id] = b }
+        synchronized(thumbs) { if (revision == pictureVersion) thumbs[wp.id] = b }
         return b
     }
 
@@ -225,15 +262,21 @@ object Wallpapers {
     // ---- the backdrop ----
 
     /** Home's backdrop, shaded and baked at the screen's size, and the same picture frosted (before the shading) for the glass. */
-    class Backdrop(val home: Bitmap, val frost: Bitmap)
+    class Backdrop(val key: String, val home: Bitmap, val frost: Bitmap)
 
     private fun homeFile() = File(app.filesDir, "backdrop.png")
     private fun frostFile() = File(app.filesDir, "frost.png")
 
     /** The backdrop of the current choice. Off the main thread. */
-    fun load(): Backdrop {
+    fun load(): Backdrop = requireNotNull(loadIfChanged(null))
+
+    fun loadIfChanged(displayedKey: String?): Backdrop? {
         bakedSlot = photoSlot()
-        val key = bakeKey() + "@${Ui.screenW}x${Ui.screenH}"
+        // A second manual switch can arrive mid-bake. Key and pixels must refer to the same picture.
+        val wallpaper = resolve()
+        val (w, h) = wallpaperBitmapSize(app, Ui.screenW, Ui.screenH)
+        val key = bakeKey(wallpaper) + "@${w}x$h"
+        if (key == displayedKey) return null
         val f = homeFile()
         val ff = frostFile()
         if (prefs.getString("baked", null) == key && f.exists() && ff.exists()) {
@@ -244,10 +287,12 @@ object Wallpapers {
             }
             val home = BitmapFactory.decodeFile(f.path, opts)
             val frost = BitmapFactory.decodeFile(ff.path)
-            if (home != null && frost != null) return Backdrop(home, frost)
+            if (home != null && frost != null) return Backdrop(key, home, frost)
+            home?.recycle()
+            frost?.recycle()
         }
-        val full = resolve()?.let { picture(it, Ui.screenW, Ui.screenH) }
-            ?: Gradients.render(Gradients.byKey(FALLBACK)!!, Ui.screenW, Ui.screenH)
+        val full = wallpaper?.let { picture(it, w, h) }
+            ?: Gradients.render(Gradients.byKey(FALLBACK)!!, w, h)
         val frost = Images.frost(full)
         Images.shadeForHome(full)
         runCatching {
@@ -259,7 +304,7 @@ object Wallpapers {
         }
         val small = full.copy(Bitmap.Config.RGB_565, false)
         full.recycle()
-        return Backdrop(small, frost)
+        return Backdrop(key, small, frost)
     }
 
     // ---- daily photos ----
@@ -278,7 +323,7 @@ object Wallpapers {
      * being UTC (the full app's issue #1630), so today's never seemed to be there. The next one is
      * due a day after the newest one's start; an index from before has no start and is fetched.
      */
-    private fun hasTodaysDaily(): Boolean = runCatching {
+    fun hasTodaysDaily(): Boolean = runCatching {
         val arr = JSONArray(File(dailyDir, "index.json").readText())
         val fmt = SimpleDateFormat("yyyyMMddHHmm", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC"); isLenient = false }
         val newest = (0 until arr.length()).mapNotNull { i ->
@@ -291,11 +336,13 @@ object Wallpapers {
      * Fetches the last eight of Bing's photos (cn.bing.com, reachable from China), as the full app:
      * at most every six hours, or every half hour until today's is out. True when something new
      * arrived. Off the main thread. Old Androids do not trust Bing's root; it answers over HTTP too.
+     * [newDay]: the date just changed, so the photo on hand is yesterday's whatever it says. A clock
+     * set back since the last look (a TV that booted ahead of the time) makes it due as well.
      */
-    fun refreshDaily(): Boolean {
+    fun refreshDaily(newDay: Boolean = false): Boolean {
         val now = System.currentTimeMillis()
         val since = now - prefs.getLong("daily_checked", 0)
-        if (since < 6 * 60 * 60 * 1000L && (hasTodaysDaily() || since < 30 * 60 * 1000L)) return false
+        if (!newDay && since in 0 until 6 * 60 * 60 * 1000L && (hasTodaysDaily() || since < 30 * 60 * 1000L)) return false
         return runCatching {
             // An explicitly selected photo must survive Bing's rolling eight-day history.
             val pinnedDate = selectedId.takeIf { it.startsWith("daily:") && it != LATEST_DAILY }?.removePrefix("daily:")
@@ -311,17 +358,12 @@ object Wallpapers {
             var added = false
             for (i in 0 until images.length()) {
                 val img = images.getJSONObject(i)
-                val date = img.getString("startdate")
+                val date = img.getString("startdate").takeIf { it.matches(Regex("[0-9]{8}")) } ?: continue
                 val file = File(dailyDir, "$date.jpg")
-                if (!file.exists()) {
+                if (!DailyImage.valid(file)) {
                     val path = if (Ui.screenW > 1920) img.getString("urlbase") + "_UHD.jpg" else img.getString("url")
-                    val tmp = File(file.path + ".part")
-                    val c = open("https://cn.bing.com$path")
-                    try {
-                        c.inputStream.use { input -> FileOutputStream(tmp).use { input.copyTo(it) } }
-                        check(tmp.renameTo(file)) { "Could not publish daily photo" }
-                        added = true
-                    } finally { c.disconnect(); tmp.delete() }
+                    DailyImage.save(path, file)
+                    added = true
                 }
                 val copyright = img.optString("copyright")
                 val title = img.optString("title").ifBlank { copyright.substringBefore(" (").ifBlank { date } }
@@ -348,16 +390,7 @@ object Wallpapers {
      */
     @Volatile var dailyFailed = false; private set
 
-    private fun open(url: String): java.net.HttpURLConnection = try {
-        Net.open(url).also { it.responseCode }
-    } catch (e: javax.net.ssl.SSLException) {
-        Net.open(url.replaceFirst("https://", "http://"))
-    }
-
-    private fun bing(path: String): String {
-        val c = open("https://cn.bing.com$path")
-        try { return c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) } } finally { c.disconnect() }
-    }
+    private fun bing(path: String): String = DailyImage.bytes(path, 256 * 1024).toString(Charsets.UTF_8)
 
     // ---- photos from the phone ----
 

@@ -47,6 +47,24 @@ class PhoneServerRecoveryTest {
         } finally { server.stop() }
     }
 
+    @Test fun qrDestinationsOpenTheAuthenticatedPageWithWorkingRelativeAssets() {
+        val server = PhoneServer.listen(RuntimeEnvironment.getApplication())!!
+        try {
+            val token = server.javaClass.getDeclaredField("token").apply { isAccessible = true }.get(server)
+            val root = "http://127.0.0.1:${server.listeningPort}/$token/"
+            for ((destination, view) in listOf(PhoneDestination.Avatar to "avatar", PhoneDestination.Media to "upload")) {
+                val connection = URL(destination.address(root)).openConnection() as HttpURLConnection
+                try {
+                    assertEquals(200, connection.responseCode)
+                    assertEquals("view=$view", connection.url.query)
+                    assertEquals("/$token/", connection.url.path)
+                    assertTrue(connection.inputStream.bufferedReader().use { it.readText() }.contains("haloInitialTab"))
+                    assertEquals("/$token/halo.js", URL(connection.url, "halo.js").path)
+                } finally { connection.disconnect() }
+            }
+        } finally { server.stop() }
+    }
+
     @Test fun videoPreflightAndUploadRespondWithoutBuildingPageState() {
         val server = PhoneServer.listen(RuntimeEnvironment.getApplication())!!
         try {

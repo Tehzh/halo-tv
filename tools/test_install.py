@@ -44,7 +44,7 @@ esac
                 stub = root / name
                 stub.write_text('#!/usr/bin/env bash\n' + command + '\n')
                 stub.chmod(0o755)
-            env = dict(os.environ, PATH=str(root)+os.pathsep+os.environ['PATH'],
+            env = dict(os.environ, HALO_USE_UPSTREAM_AERIAL='1', PATH=str(root)+os.pathsep+os.environ['PATH'],
                        TV='example.invalid', APK_FILE=str(root/'test.apk'),
                        CALL_LOG=str(log), INSTALL_OUTPUT=failure,
                        INSTALL_STATUS=str(status), STAY_CONNECTED='1',

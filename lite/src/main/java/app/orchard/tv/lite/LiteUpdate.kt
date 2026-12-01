@@ -26,17 +26,19 @@ internal object LiteUpdate {
     fun file(context: Context) = File(directory(context), "pending.apk")
 
     @Suppress("DEPRECATION")
-    private fun valid(context: Context, apk: File): String {
+    internal fun validateApk(context: Context, apk: File, expectedVersion: String? = null, expectedCode: Long? = null): String {
         val flags = PackageManager.GET_SIGNATURES or PackageManager.GET_META_DATA or
             (if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else 0)
         val preferred = context.packageManager.getPackageArchiveInfo(apk.path, flags) ?: return "wrong_app"
         val next = if (ReleaseIdentity.signers(preferred).isEmpty() && Build.VERSION.SDK_INT >= 28)
             context.packageManager.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNATURES or PackageManager.GET_META_DATA) ?: preferred else preferred
         ReleaseIdentity.error(context, next)?.let { return it }
+        if (expectedVersion != null && next.versionName?.substringBefore('-') != expectedVersion) return "wrong_app"
+        if (expectedCode != null && ReleaseIdentity.code(next) != expectedCode) return "wrong_app"
         return "ready"
     }
 
-    fun ready(context: Context): Boolean = file(context).let { it.isFile && runCatching { valid(context, it) == "ready" }.getOrDefault(false) }
+    fun ready(context: Context): Boolean = file(context).let { it.isFile && runCatching { validateApk(context, it) == "ready" }.getOrDefault(false) }
 
     /** An already staged newer package must not suppress downloading a later release. */
     fun readyFor(context: Context, version: String, code: Long?): Boolean = runCatching {
@@ -69,7 +71,7 @@ internal object LiteUpdate {
                     left -= n
                 }
             }
-            val reason = valid(context, tmp)
+            val reason = validateApk(context, tmp)
             if (reason != "ready") return reason
             if (!tmp.renameTo(file(context))) return "transfer_failed"
             return "ready"
@@ -82,7 +84,7 @@ internal object LiteUpdate {
     }
 
     /** Bounded HTTPS transfer into the same validated, atomic pending slot as phone uploads. */
-    fun receiveOnline(context: Context, address: String, sha256: String?, expectedCode: Long?, progress: (Int) -> Unit): String {
+    fun receiveOnline(context: Context, address: String, sha256: String?, expectedVersion: String, expectedCode: Long?, progress: (Int) -> Unit): String {
         if (!LiteReleasePolicy.trustedPackage(address)) return "wrong_app"
         synchronized(this) {
             if (receiving) return "busy"
@@ -134,15 +136,8 @@ internal object LiteUpdate {
             if (count <= 0L || (length > 0L && count != length)) return "transfer_failed"
             val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
             if (sha256 != null && !sha256.equals(actualSha, ignoreCase = true)) return "checksum"
-            val result = valid(context, tmp)
+            val result = validateApk(context, tmp, expectedVersion, expectedCode)
             if (result != "ready") return result
-            if (expectedCode != null) {
-                @Suppress("DEPRECATION")
-                val info = context.packageManager.getPackageArchiveInfo(tmp.path, 0) ?: return "wrong_app"
-                @Suppress("DEPRECATION")
-                val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-                if (code != expectedCode) return "wrong_app"
-            }
             if (!tmp.renameTo(file(context))) return "transfer_failed"
             progress(100)
             return "ready"
@@ -181,22 +176,7 @@ internal object LiteUpdate {
     /** Old installers parse a real file path and cannot open our private pending slot. */
     internal fun installerUri(context: Context): Uri {
         if (Build.VERSION.SDK_INT >= 24) return Uri.parse("content://${context.packageName}.updates/pending.apk")
-        val external = checkNotNull(context.externalCacheDir) { "External update cache unavailable" }
-        val directory = File(external, "halo-update-install")
-        check(directory.isDirectory || directory.mkdirs()) { "Cannot create installer cache" }
-        val shared = File(directory, "HaloTV-Lite.apk")
-        val part = File(directory, "HaloTV-Lite.part")
-        try {
-            file(context).inputStream().use { input -> FileOutputStream(part).use { output ->
-                input.copyTo(output, 16 * 1024)
-                output.fd.sync()
-            } }
-            check(part.setReadable(true, false) || part.canRead()) { "Cannot share installer file" }
-            check(part.renameTo(shared)) { "Cannot prepare installer file" }
-        } finally {
-            part.delete()
-        }
-        return Uri.fromFile(shared)
+        return Uri.fromFile(LegacyInstallerFile.prepare(context, file(context)))
     }
 }
 

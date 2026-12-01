@@ -108,7 +108,7 @@ enum class CcPage { Main, Boot, Inputs, Color, Update, Power, Setup }
  * Control Center, as the full app's ControlCenter main page: the time and date with the network,
  * three round buttons (inputs, network, settings), volume and brightness, Personalize, what the TV
  * starts on, and whether Aerial is the TV's Home. Home stays sharp behind it under a dark veil.
- * The network and settings sit behind the parental PIN ([locked]).
+ * System settings and changes to power permissions go through the parental PIN ([locked]).
  */
 class ControlCenter(
     context: Context,
@@ -121,7 +121,6 @@ class ControlCenter(
     private val screensaver: () -> Unit,
     private val showSupport: () -> Unit,
     private val showNotice: () -> Unit,
-    private val showAnnouncements: () -> Unit,
     private val colorChanged: () -> Unit,
     private val goTo: (CcPage) -> Unit,
     private val bootLabel: String?,
@@ -130,6 +129,7 @@ class ControlCenter(
     /** Kids and Elders mode: leaving it (behind the PIN), and back into it. */
     private val kidsLeave: () -> Unit = {},
     private val kidsToggle: (KidsKind) -> Unit = {},
+    private val shortcut: (DesktopShortcut) -> Unit,
 ) : Sheet(context, close) {
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.pxi(16f), Ui.pxi(16f), Ui.pxi(16f), Ui.pxi(16f)) }
@@ -145,14 +145,7 @@ class ControlCenter(
     private var setupStatus: TextView? = null
     private var guardStatus: TextView? = null
     private val guardListener: () -> Unit = ::refreshSetupStatus
-    private var cleaning = false
     private var updateEntry: MenuRow? = null
-    private var announcementEntry: MenuRow? = null
-    private val announcementListener: () -> Unit = {
-        announcementEntry?.apply {
-            unreadDot = Announcements.unread() != null
-        }
-    }
     private var onlineButton: MenuRow? = null
     private var pendingButton: MenuRow? = null
     private var updateStatus: TextView? = null
@@ -165,8 +158,6 @@ class ControlCenter(
             LiteHomeGuard.observe(guardListener)
             refreshSetupStatus()
         }
-        Announcements.observe(announcementListener)
-        announcementListener()
         LiteOnlineUpdates.observe(updateListener)
         LiteOnlineUpdates.refreshUploaded(context)
         refreshUpdateUi()
@@ -190,7 +181,6 @@ class ControlCenter(
 
     override fun onDetachedFromWindow() {
         LiteHomeGuard.removeObserver(guardListener)
-        Announcements.removeObserver(announcementListener)
         LiteOnlineUpdates.removeObserver(updateListener)
         super.onDetachedFromWindow()
     }
@@ -231,6 +221,7 @@ class ControlCenter(
         read = { audio.getStreamVolume(AudioManager.STREAM_MUSIC) to audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) },
         write = { audio.setStreamVolume(AudioManager.STREAM_MUSIC, it, AudioManager.FLAG_PLAY_SOUND) },
         shown = { v, _ -> if (v == 0) context.getString(R.string.cc_muted) else v.toString() },
+        requireConfirm = true,
     )
 
     /** Kids and Elders mode's page, as the full app's KidsPage: the time, volume, the day's time left, leaving. */
@@ -249,51 +240,44 @@ class ControlCenter(
     }
 
     private fun main() {
-        fun paired(left: Control, right: Control) {
+        fun actionsRow(vararg controls: Control) {
             val line = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            line.addView(left, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            line.addView(right, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = Ui.pxi(8f) })
+            controls.forEachIndexed { index, control ->
+                if (control is MenuRow) {
+                    control.iconSize = 20f
+                    control.contentDescription = control.text
+                }
+                line.addView(control, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (index > 0) leftMargin = Ui.pxi(8f)
+                })
+            }
             col.add(line, top = 6f)
-            row(left, right)
+            row(*controls)
         }
         val (netGlyph, _, netLevel, _) = network(context)
-        val hero = WallpaperHero(context).apply { action = wallpaper }
+        val hero = WallpaperHero(context).apply {
+            contentDescription = context.getString(R.string.lite_wallpaper_saver)
+            action = wallpaper
+        }
         col.add(hero)
         row(hero)
-        val pers = MenuRow(context, Glyph.Switches, context.getString(R.string.halo_lite_settings_title), "›", plate = true)
+        val pers = MenuRow(context, Glyph.LayoutSettings, context.getString(R.string.halo_lite_settings_title), "›", plate = true)
             .apply { action = personalize }
         val homeRow = MenuRow(context, Glyph.Shield, context.getString(R.string.cc_setup_title), "›", plate = true).apply {
-            action = { locked { goTo(CcPage.Setup) } }
+            action = { goTo(CcPage.Setup) }
         }
-        paired(pers, homeRow)
+        actionsRow(pers, homeRow)
 
-        // The round buttons, spread across the panel.
-        val buttons = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(Ui.pxi(8f), Ui.pxi(6f), Ui.pxi(8f), 0)
-            @Suppress("DEPRECATION")
-            setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
-                setColor(Ui.FILL); cornerRadius = Ui.px(16f)
-            })
+        // Each shortcut has its own surface, with equal space between them.
+        val buttons = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        val inputs = QuickControl(context, Glyph.ControlInput, context.getString(R.string.cc_inputs)).apply {
+            action = { shortcut(DesktopShortcut.Input) }
         }
-        val inputs = RoundButton(context, Glyph.Input, context.getString(R.string.cc_inputs)).apply {
-            action = {
-                if (SystemIntents.xiaomiInputs(context).isNotEmpty() || SystemIntents.hasMstarInputFirmware(context)) goTo(CcPage.Inputs)
-                else if (SystemIntents.openInputsPanel(context) || SystemIntents.openInputPicker(context)) close()
-                else goTo(CcPage.Inputs)
-            }
-        }
-        val netButton = RoundButton(context, netGlyph, context.getString(R.string.cc_network)).apply {
+        val netButton = QuickControl(context, netGlyph, context.getString(R.string.cc_network)).apply {
             level = netLevel
-            action = {
-                locked {
-                    // The TV's own network page where its remote's key shows one (SystemIntents).
-                    if (SystemIntents.openNetwork(context, netGlyph == Glyph.Ethernet)) close()
-                    else Toast.makeText(context, R.string.lite_system_network_unavailable, Toast.LENGTH_LONG).show()
-                }
-            }
+            action = { shortcut(DesktopShortcut.Network) }
         }
-        val settings = RoundButton(context, Glyph.Gear, context.getString(R.string.cc_system_settings)).apply {
+        val settings = QuickControl(context, Glyph.Gear, context.getString(R.string.cc_system_settings)).apply {
             action = {
                 locked {
                     if (SystemIntents.openSettings(context)) close()
@@ -301,11 +285,11 @@ class ControlCenter(
                 }
             }
         }
-        val cleaner = RoundButton(context, Glyph.Trash, context.getString(R.string.home_clean_background)).apply {
-            action = { locked { cleanBackground() } }
+        val cleaner = QuickControl(context, Glyph.ControlClean, context.getString(R.string.home_clean_background)).apply {
+            action = { shortcut(DesktopShortcut.Clean) }
         }
-        val power = RoundButton(context, Glyph.Power, context.getString(R.string.halo_power)).apply {
-            action = { locked { goTo(CcPage.Power) } }
+        val power = QuickControl(context, Glyph.Power, context.getString(R.string.halo_power)).apply {
+            action = { shortcut(DesktopShortcut.Power) }
         }
         val topButtons = listOf(inputs, netButton, settings, cleaner, power)
         for ((i, button) in topButtons.withIndex()) {
@@ -316,14 +300,7 @@ class ControlCenter(
         row(*topButtons.toTypedArray())
 
         val showsBrightness = OutputDevice.showsBrightness() && !Brightness.hidden(context)
-        val volume = if (OutputDevice.showsVolume(context)) SliderRow(
-            context,
-            glyph = { if (it <= 0f) Glyph.SpeakerMuted else Glyph.Speaker },
-            read = { audio.getStreamVolume(AudioManager.STREAM_MUSIC) to audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) },
-            write = { audio.setStreamVolume(AudioManager.STREAM_MUSIC, it, AudioManager.FLAG_PLAY_SOUND) },
-            shown = { v, _ -> if (v == 0) context.getString(R.string.cc_muted) else v.toString() },
-            requireConfirm = showsBrightness,
-        ) else null
+        val volume = if (OutputDevice.showsVolume(context)) volumeRow() else null
         val brightness: Control? = if (!showsBrightness) null else if (Brightness.level(context) != null) {
             SliderRow(context, glyph = { Glyph.Sun },
                 read = { Math.round((Brightness.level(context) ?: 0f) * 100) to 100 },
@@ -331,28 +308,26 @@ class ControlCenter(
                 shown = { v, _ -> v.toString() }, step = 5, requireConfirm = volume != null)
         } else {
             MenuRow(context, Glyph.Sun, context.getString(R.string.cc_brightness), null, plate = true)
-                .apply { action = { if (Brightness.openPictureSettings(context)) close() } }
+                .apply { action = { locked { if (Brightness.openPictureSettings(context)) close() } } }
         }
-        if (volume != null && brightness != null) paired(volume, brightness)
+        if (volume != null && brightness != null) actionsRow(volume, brightness)
         else (volume ?: brightness)?.let { col.add(it, top = 6f); row(it) }
+        actionsRow(
+            MenuRow(context, Glyph.Kids, context.getString(R.string.halo_kids_mode), plate = true).apply { action = { kidsToggle(KidsKind.Kids) } },
+            MenuRow(context, Glyph.Shield, context.getString(R.string.halo_elders_mode), plate = true).apply { action = { kidsToggle(KidsKind.Elders) } },
+            MenuRow(context, Glyph.Photo, context.getString(R.string.lite_shuffle_wallpaper), plate = true).apply { action = { shortcut(DesktopShortcut.Wallpaper) } },
+        )
         val colorName = when (LiteSettings.desktopTextColor) {
             1 -> R.string.halo_color_gray
             2 -> R.string.halo_color_black
+            DesktopText.AUTO -> R.string.clock_color_auto
             else -> R.string.halo_color_white
         }
         val color = MenuRow(context, Glyph.Pencil, context.getString(R.string.halo_desktop_text_color), context.getString(colorName) + " ›", plate = true)
-            .apply { action = { goTo(CcPage.Color) } }
+            .apply { action = { if (!LiteSettings.notifyLockedDesktop(context)) goTo(CcPage.Color) } }
         col.add(color, top = 6f)
         row(color)
 
-        paired(
-            MenuRow(context, Glyph.Kids, context.getString(R.string.halo_kids_mode), plate = true).apply { action = { kidsToggle(KidsKind.Kids) } },
-            MenuRow(context, Glyph.Shield, context.getString(R.string.halo_elders_mode), plate = true).apply { action = { kidsToggle(KidsKind.Elders) } },
-        )
-        paired(
-            MenuRow(context, Glyph.Coffee, context.getString(R.string.donate_title), plate = true).apply { action = showSupport },
-            MenuRow(context, Glyph.Info, context.getString(R.string.halo_notice_title), plate = true).apply { action = showNotice },
-        )
         // What the TV opens when switched on: easy to forget, and puzzling when it happens.
         bootLabel?.let { name ->
             val boot = MenuRow(context, Glyph.Power, context.getString(R.string.cc_boot), "$name ›").apply { action = { goTo(CcPage.Boot) } }
@@ -364,13 +339,14 @@ class ControlCenter(
             action = { goTo(CcPage.Update) }
         }
         updateEntry = updateRow
-        val announcements = MenuRow(context, Glyph.Info,
-            context.getString(R.string.halo_feedback_entry), "›", plate = true).apply {
-            action = showAnnouncements
-            unreadDot = Announcements.unread() != null
-        }
-        announcementEntry = announcements
-        paired(updateRow, announcements)
+        val about = MenuRow(context, Glyph.Info, context.getString(R.string.halo_notice_title), plate = true)
+            .apply { action = showNotice }
+        actionsRow(updateRow, about)
+
+        val support = MenuRow(context, Glyph.Coffee, context.getString(R.string.support_entry), "›", plate = true)
+            .apply { iconSize = 20f; contentDescription = text; action = showSupport }
+        col.add(support, top = 6f)
+        row(support)
 
         // Whether Lite is the TV's Home, and the version.
         val status = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(Ui.pxi(14f), 0, Ui.pxi(14f), 0) }
@@ -402,7 +378,10 @@ class ControlCenter(
                 context.checkCallingOrSelfPermission(info.permission) == android.content.pm.PackageManager.PERMISSION_GRANTED)) open(intent)
             else Toast.makeText(context, R.string.halo_setup_no_entry, Toast.LENGTH_LONG).show()
         }
-        action(R.string.cc_setup_title, Glyph.ChevronLeft) { goTo(CcPage.Main) }
+        val back = MenuRow(context, Glyph.ChevronLeft, context.getString(R.string.cc_setup_title))
+            .apply { action = { goTo(CcPage.Main) } }
+        col.add(back, top = 6f)
+        row(back)
         setupStatus = context.label(context.getString(if (isHome(context)) R.string.cc_home_default else R.string.cc_home_not_default), 13f, 500)
         col.add(setupStatus!!, top = 10f)
         guardStatus = context.label("", 13f, 500).apply { setSingleLine(false) }
@@ -424,29 +403,6 @@ class ControlCenter(
         explanation(context.getString(R.string.halo_setup_review))
     }
 
-    private fun cleanBackground() {
-        if (cleaning) return
-        cleaning = true
-        val app = context.applicationContext
-        Thread({
-            val result = LiteBackgroundCleaner.clean(app)
-            postDelayed({
-                cleaning = false
-                if (windowToken == null) return@postDelayed
-                val message = when (result.outcome) {
-                    LiteBackgroundCleaner.Outcome.Unsupported -> context.getString(R.string.home_clean_unsupported)
-                    LiteBackgroundCleaner.Outcome.Protected -> context.getString(R.string.lite_clean_protected)
-                    LiteBackgroundCleaner.Outcome.Failed -> context.getString(R.string.lite_clean_failed)
-                    LiteBackgroundCleaner.Outcome.Done -> if (result.requested == 0) context.getString(R.string.home_clean_none) else {
-                        val delta = (LiteBackgroundCleaner.available(app) - result.before) / (1024 * 1024)
-                        context.getString(R.string.home_clean_result, result.requested, if (delta >= 0) "+$delta" else "$delta")
-                    }
-                }
-                Toast.makeText(app, message, Toast.LENGTH_LONG).show()
-            }, if (result.requested > 0) 1200 else 0)
-        }, "HaloLite-Clean").start()
-    }
-
     private fun power() {
         val back = MenuRow(context, Glyph.ChevronLeft, context.getString(R.string.halo_power)).apply { action = { goTo(CcPage.Main) } }
         col.add(back); row(back)
@@ -455,7 +411,8 @@ class ControlCenter(
         }, top = 18f)
         if (Build.VERSION.SDK_INT >= 21) {
             val show = MenuRow(context, Glyph.Power, context.getString(R.string.halo_power_continue), "›", plate = true).apply {
-                action = {
+                action = showMenu@{
+                    if (Kids.active) return@showMenu
                     if (!LitePowerService.showMenu()) Toast.makeText(context,
                         if (LitePowerService.connected()) R.string.halo_power_unavailable else R.string.lite_power_enable_hint,
                         Toast.LENGTH_LONG).show()
@@ -463,8 +420,13 @@ class ControlCenter(
             }
             col.add(show, top = 18f); row(show)
             val enable = MenuRow(context, Glyph.Shield, context.getString(R.string.lite_power_enable), "›", plate = true).apply {
-                action = { runCatching { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                    .onFailure { Toast.makeText(context, R.string.halo_power_unavailable, Toast.LENGTH_LONG).show() } }
+                action = {
+                    if (!Kids.active) locked {
+                        if (Kids.active) return@locked
+                        runCatching { open(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                            .onFailure { Toast.makeText(context, R.string.halo_power_unavailable, Toast.LENGTH_LONG).show() }
+                    }
+                }
             }
             col.add(enable, top = 8f); row(enable)
         }
@@ -579,7 +541,7 @@ class ControlCenter(
         val back = MenuRow(context, Glyph.ChevronLeft, context.getString(R.string.halo_desktop_text_color))
             .apply { action = { goTo(CcPage.Main) } }
         col.addView(back); row(back)
-        listOf(0 to R.string.halo_color_white, 1 to R.string.halo_color_gray, 2 to R.string.halo_color_black).forEach { (value, label) ->
+        listOf(DesktopText.AUTO to R.string.clock_color_auto, 0 to R.string.halo_color_white, 1 to R.string.halo_color_gray, 2 to R.string.halo_color_black).forEach { (value, label) ->
             val choice = MenuRow(context, if (LiteSettings.desktopTextColor == value) Glyph.Check else Glyph.Pencil, context.getString(label))
                 .apply { action = { LiteSettings.chooseDesktopTextColor(value); colorChanged(); goTo(CcPage.Main) } }
             col.add(choice, top = 6f); row(choice)
@@ -743,7 +705,9 @@ class TileMenu(context: Context, close: () -> Unit, title: String, anchor: RectF
  * follows the focused row; on the right, the QR code of the phone page. Rows that only some
  * choices have come and go, so the rows are made again after every choice, focus kept in place.
  */
-class Personalize(
+private const val PHONE_UPLOAD_TAB = 10
+
+internal class Personalize(
     context: Context,
     close: () -> Unit,
     private val hiddenCount: Int,
@@ -756,7 +720,8 @@ class Personalize(
     private val onSaverNow: () -> Unit,
     private val onPin: (Boolean) -> Unit,
     initialTab: Int = 7,
-    private val onKids: () -> Unit = {},
+    private val onKids: (KidsKind) -> Unit,
+    private val onPhone: (PhoneDestination) -> Unit,
 ) : Sheet(context, close) {
     private val col = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -765,8 +730,43 @@ class Personalize(
     private val hints = HashMap<Control, Pair<String?, TextView>>()
     private val cardNotes = HashMap<Thumb, String?>()
     private var cardNote: TextView? = null
+    private val saverNote = note(context, "").apply {
+        setSingleLine(false)
+        maxLines = Int.MAX_VALUE
+        ellipsize = null
+        setPadding(Ui.pxi(16f), Ui.pxi(7f), Ui.pxi(16f), Ui.pxi(4f))
+    }
     private val nav = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val phoneCard = LitePhoneCard(context)
+    private val prefs = context.getSharedPreferences("halo_settings_navigation", Context.MODE_PRIVATE)
+    private var recentTab = prefs.getInt("recent_category", -1)
+    private var headerRow = -1
+    private val phone = MenuRow(context, Glyph.Phone, context.getString(R.string.settings_phone), plate = true).apply {
+        settingsMaterial = true
+        contentDescription = context.getString(R.string.settings_phone)
+        action = { onPhone(PhoneDestination.Settings) }
+    }
+    private val avatar = MenuRow(context, Glyph.Avatar, context.getString(R.string.profile_avatar), plate = true).apply {
+        settingsMaterial = true
+        contentDescription = text
+        action = { onPhone(PhoneDestination.Avatar) }
+    }
+    private val recent = MenuRow(context, Glyph.Calendar, context.getString(R.string.halo_recent), plate = true).apply {
+        settingsMaterial = true
+        contentDescription = context.getString(R.string.halo_recent)
+        action = {
+            val target = recentTab
+            if (target in visibleTabs) {
+                switchTab(target)
+                focusFirst(visibleTabs.indexOf(target))
+            } else Toast.makeText(context, R.string.settings_recent_empty, Toast.LENGTH_SHORT).show()
+        }
+    }
+    private fun markRecent() {
+        if (!media && tab != recentTab) {
+            recentTab = tab
+            prefs.edit().putInt("recent_category", tab).apply()
+        }
+    }
     private val media = initialTab == 0 || initialTab == 3
     private var saverPicker: LocalSaverPicker? = null
     private fun selectSaverMedia(video: Boolean) {
@@ -790,37 +790,52 @@ class Personalize(
     private var thumbnailTask: java.util.concurrent.Future<*>? = null
 
     init {
-        setBackgroundColor(0xFF1D2A3A.toInt())
-        if (Build.VERSION.SDK_INT >= 29) isForceDarkAllowed = false
-        val inner = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(Ui.pxi(LiteSettingsGeometry.OUTER), Ui.pxi(24f), Ui.pxi(LiteSettingsGeometry.OUTER), Ui.pxi(24f))
-        }
-        addView(inner, LayoutParams(-1, -1))
-        val left = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(Ui.pxi(10f), Ui.pxi(16f), Ui.pxi(10f), Ui.pxi(12f))
-            @Suppress("DEPRECATION")
-            setBackgroundDrawable(fixedSettingsPlate())
-        }
-        inner.addView(left, LinearLayout.LayoutParams(Ui.pxi(LiteSettingsGeometry.NAV), -1))
-        left.add(context.label(string(if (media) R.string.lite_wallpaper_saver else R.string.halo_lite_settings_title), 22f, 600, display = true).apply {
-            setSingleLine(false); maxLines = 2
-            setPadding(Ui.pxi(6f), 0, Ui.pxi(6f), Ui.pxi(12f))
-        })
-        left.addView(nav)
-        val viewportView = Viewport(context)
         @Suppress("DEPRECATION")
-        viewportView.setBackgroundDrawable(fixedSettingsPlate())
-        inner.addView(viewportView, LinearLayout.LayoutParams(0, -1, 1f).apply {
-            leftMargin = Ui.pxi(LiteSettingsGeometry.GAP); rightMargin = Ui.pxi(LiteSettingsGeometry.GAP)
-        })
+        setBackgroundDrawable(HaloSettingsMaterial.background(context))
+        if (Build.VERSION.SDK_INT >= 29) isForceDarkAllowed = false
+        val shell = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.pxi(LiteSettingsGeometry.OUTER), Ui.pxi(22f), Ui.pxi(LiteSettingsGeometry.OUTER), Ui.pxi(24f))
+        }
+        addView(shell, LayoutParams(-1, -1))
+        val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        shell.addView(header, LinearLayout.LayoutParams(-1, Ui.pxi(56f)).apply { bottomMargin = Ui.pxi(8f) })
+        header.addView(android.widget.ImageView(context).apply { setImageResource(R.drawable.halo_tv_icon) },
+            LinearLayout.LayoutParams(Ui.pxi(38f), Ui.pxi(38f)).apply { rightMargin = Ui.pxi(12f) })
+        header.addView(context.label(string(if (media) R.string.lite_wallpaper_saver else R.string.halo_lite_settings_title),
+            23f, 700, display = true), LinearLayout.LayoutParams(0, -2, 1f))
+        if (!media) {
+            val phoneWidth = Ui.text(14f, 500).measureText(phone.text).toInt() + Ui.pxi(61f)
+            header.addView(phone, LinearLayout.LayoutParams(maxOf(Ui.pxi(132f), phoneWidth), -2))
+            header.addView(avatar, LinearLayout.LayoutParams(Ui.pxi(124f), -2).apply { leftMargin = Ui.pxi(10f) })
+            header.addView(recent, LinearLayout.LayoutParams(Ui.pxi(132f), -2).apply { leftMargin = Ui.pxi(12f) })
+        }
+        val inner = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        shell.addView(inner, LinearLayout.LayoutParams(-1, 0, 1f))
+        nav.setPadding(0, Ui.pxi(10f), 0, 0)
+        inner.addView(nav, LinearLayout.LayoutParams(Ui.pxi(LiteSettingsGeometry.NAV), -1))
+        inner.addView(View(context).apply { setBackgroundColor(HaloSettingsMaterial.divider) },
+            LinearLayout.LayoutParams(Ui.pxi(1f).coerceAtLeast(1), -1).apply {
+                leftMargin = Ui.pxi(10f); rightMargin = Ui.pxi(9f)
+            })
+        val viewportView = Viewport(context)
+        val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        inner.addView(body, LinearLayout.LayoutParams(0, -1, 1f))
+        body.addView(viewportView, LinearLayout.LayoutParams(-1, 0, 1f))
+        body.addView(saverNote, LinearLayout.LayoutParams(-1, -2))
         viewportView.addView(col, LayoutParams(-1, -2))
         scroller = col
-        viewport = Ui.screenH - Ui.pxi(48f)
-        inner.addView(phoneCard, LinearLayout.LayoutParams(Ui.pxi(LiteSettingsGeometry.PHONE), -1))
+        viewport = Ui.screenH - Ui.pxi(110f)
+        viewportView.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            val height = bottom - top
+            if (height > 0 && height != viewport) {
+                viewport = height
+                keepInView()
+            }
+        }
 
         onFocusMoved = { c ->
+            if (tab == 3) saverNote.text = ""
             hints[c]?.let { (hint, view) -> view.text = hint ?: view.tag as? String ?: "" }
             if (c is Thumb) {
                 cardNote?.text = cardNotes[c] ?: ""
@@ -836,10 +851,23 @@ class Personalize(
             if (e.action == android.view.KeyEvent.ACTION_UP) { localWallpapers = false; col.translationY = 0f; build(); focusFirst(navCount) }
             return true
         }
-        if (position.first < navCount && (e.keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP || e.keyCode == android.view.KeyEvent.KEYCODE_DPAD_DOWN)) {
+        val code = e.keyCode
+        if (!media && position.first == headerRow) {
+            if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (e.action == android.view.KeyEvent.ACTION_DOWN) focusFirst(visibleTabs.indexOf(tab))
+                return true
+            }
+            if (code == android.view.KeyEvent.KEYCODE_DPAD_UP) return true
+        } else if (position.first == headerRow - 1 && code == android.view.KeyEvent.KEYCODE_DPAD_DOWN) return true
+        if (position.first < navCount && (code == android.view.KeyEvent.KEYCODE_DPAD_UP || code == android.view.KeyEvent.KEYCODE_DPAD_DOWN)) {
             if (e.action == android.view.KeyEvent.ACTION_DOWN) {
-                val delta = if (e.keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP) -1 else 1
-                switchTab(visibleTabs[(position.first + delta).coerceIn(0, navCount - 1)])
+                if (code == android.view.KeyEvent.KEYCODE_DPAD_UP && position.first == 0) {
+                    if (!media) focusFirst(headerRow)
+                }
+                else {
+                    val delta = if (code == android.view.KeyEvent.KEYCODE_DPAD_UP) -1 else 1
+                    switchTab(visibleTabs[(position.first + delta).coerceIn(0, navCount - 1)])
+                }
             }
             return true
         }
@@ -847,7 +875,7 @@ class Personalize(
             focusFirst(navCount)
             return true
         }
-        if (e.action == android.view.KeyEvent.ACTION_DOWN && e.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT && position.first >= navCount && position.second == 0) {
+        if (e.action == android.view.KeyEvent.ACTION_DOWN && e.keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT && position.first in navCount until headerRow && position.second == 0) {
             focusFirst(visibleTabs.indexOf(tab).coerceAtLeast(0))
             return true
         }
@@ -889,35 +917,57 @@ class Personalize(
     private fun build() {
         thumbnailGeneration++
         thumbnailTask?.cancel(false)
-        phoneCard.visibility = if (!media && tab == 6) View.GONE else View.VISIBLE
         col.removeAllViews()
         nav.removeAllViews()
         clearRows()
         hints.clear()
         cardNotes.clear()
+        saverNote.text = ""
+        saverNote.visibility = if (tab == 3) View.VISIBLE else View.GONE
         val sections = (if (media) listOf(
             Triple(Glyph.Photo, string(R.string.halo_lite_wallpaper), 0),
             Triple(Glyph.Moon, string(R.string.wp_screensaver), 3),
+            Triple(Glyph.Phone, string(R.string.phone_upload_media), PHONE_UPLOAD_TAB),
         ) else listOf(
             Triple(Glyph.Home, string(R.string.lite_category_appearance), 7),
-            Triple(Glyph.Folder, string(R.string.lite_category_apps), 1),
+            Triple(Glyph.Dock, string(R.string.lite_category_apps), 1),
             Triple(Glyph.Calendar, string(R.string.halo_lite_clock_weather), 2),
             Triple(Glyph.Switches, string(R.string.lite_category_remote), 4),
-            Triple(Glyph.Shield, string(R.string.lite_family_modes), 5),
+            Triple(Glyph.Kids, string(R.string.settings_children), 5),
+            Triple(Glyph.Shield, string(R.string.settings_elders), 9),
             Triple(Glyph.Gear, string(R.string.halo_cat_performance), 8),
             Triple(Glyph.Info, string(R.string.halo_notice_title), 6),
         ))
         visibleTabs = sections.map { it.third }
         for ((glyph, label, index) in sections) {
-            val item = MenuRow(context, glyph, label).apply {
+            val uploads = index == PHONE_UPLOAD_TAB
+            val item = MenuRow(context, glyph, label, labelSize = if (uploads) 12.5f else 14f).apply {
+                contentDescription = label
+                settingsMaterial = true
                 selectedLook = tab == index
                 action = { switchTab(index) }
             }
-            nav.addView(item, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.pxi(50f)))
+            nav.addView(item, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.pxi(45f)))
             row(item)
         }
         navCount = sections.size
-        when (tab) {
+        sections.firstOrNull { it.third == tab }?.let { (_, label, _) ->
+            col.add(context.label(label, 23f, 700, display = true).apply {
+                setPadding(Ui.pxi(2f), 0, 0, Ui.pxi(15f))
+            })
+        }
+        if (!media && LiteSettings.homeAppearanceLocked && tab in listOf(7, 1, 2, 4)) {
+            val unlock = Chip(context, string(R.string.desktop_unlock_action), { false }, Glyph.Shield, settingOption = true)
+                .apply {
+                    action = {
+                        if (LiteSettings.homeLocked) onHomeLock(false)
+                        else onKids(KidsKind.Elders)
+                    }
+                }
+            col.add(note(context, string(R.string.desktop_locked_settings)), top = 12f)
+            col.add(unlock, top = 12f)
+            row(unlock)
+        } else when (tab) {
             0 -> {
         if (!localWallpapers) {
             col.add(section(R.string.wp_wallpaper), top = 8f)
@@ -976,8 +1026,18 @@ class Personalize(
                 LiteSettings.clockPosition) { LiteSettings.chooseClockPosition(it); onLayout() }
             choices(R.string.st_clock_size, string(R.string.st_clock_size_hint), listOf(0 to R.string.halo_clock_default, 1 to R.string.halo_clock_large, 2 to R.string.clock_bold),
                 LiteSettings.clockSizeMode) { LiteSettings.chooseClockSizeMode(it); onLayout() }
-            choices(R.string.lite_greeting, null, listOf(true to R.string.st_on, false to R.string.st_off),
-                LiteSettings.showHomeGreeting) { LiteSettings.chooseShowHomeGreeting(it); onLayout() }
+            val greetingMode = if (LiteSettings.useCustomGreeting) 2 else if (LiteSettings.showHomeGreeting) 0 else 1
+            val greetingChips = listOf(R.string.st_on, R.string.st_off, R.string.halo_kids_custom).mapIndexed { mode, label ->
+                Chip(context, string(label), { greetingMode == mode }, settingOption = true).apply {
+                    action = {
+                        if (mode == 2) editHomeGreeting(context, LiteSettings.customGreeting) {
+                            LiteSettings.chooseCustomGreeting(it); onLayout(); markRecent(); refreshChips()
+                        }
+                        else { LiteSettings.chooseShowHomeGreeting(mode == 0); onLayout(); markRecent(); refreshChips() }
+                    }
+                }
+            }
+            settingRow(R.string.lite_greeting, null, greetingChips)
             choices(R.string.lite_time, null, listOf(true to R.string.st_on, false to R.string.st_off),
                 LiteSettings.showHomeTime) { LiteSettings.chooseShowHomeTime(it); onLayout() }
             choices(R.string.lite_date, null, listOf(true to R.string.st_on, false to R.string.st_off),
@@ -1002,20 +1062,28 @@ class Personalize(
             3 -> {
         col.add(section(R.string.wp_screensaver), top = 22f)
         val mode = Wallpapers.screensaver
-        group {
+        group(footer = saverNote) {
             val kinds = listOf(
                 ScreensaverMode.Photos to R.string.ss_photos,
                 ScreensaverMode.Videos to R.string.ss_videos,
                 ScreensaverMode.OnlinePictures to R.string.lite_online_saver,
                 ScreensaverMode.FlipClock to R.string.ss_flip_clock,
-            ).map { (m, label) -> Chip(context, string(label), { Wallpapers.screensaver == m }).apply { action = { Wallpapers.chooseScreensaver(m); refreshChips() } } }
-            settingRow(R.string.ss_kind, when {
-                mode == ScreensaverMode.Videos -> string(R.string.ss_videos_hint)
-                mode == ScreensaverMode.OnlinePictures -> string(R.string.lite_online_saver_hint)
-                Wallpapers.screensaverFollows -> string(R.string.ss_follow_hint)
+            )
+            fun hintFor(value: ScreensaverMode): String? = when {
+                value == ScreensaverMode.Videos -> string(R.string.ss_videos_hint)
+                value == ScreensaverMode.OnlinePictures -> string(R.string.lite_online_saver_hint)
+                value == Wallpapers.screensaver && Wallpapers.screensaverFollows -> string(R.string.ss_follow_hint)
                 LiteSettings.backStartsScreensaver -> string(R.string.ss_back_hint)
                 else -> null
-            }, kinds)
+            }
+            val chips = kinds.map { (value, label) ->
+                Chip(context, string(label), { Wallpapers.screensaver == value }).apply {
+                    action = { Wallpapers.chooseScreensaver(value); refreshChips() }
+                }
+            }
+            settingRow(R.string.ss_kind, hintFor(mode), chips)
+            val note = checkNotNull(cardNoteView)
+            chips.forEachIndexed { index, chip -> hints[chip] = hintFor(kinds[index].first) to note }
             if (mode == ScreensaverMode.Photos || mode == ScreensaverMode.Videos) {
                 val video = mode == ScreensaverMode.Videos
                 choices(R.string.halo_saver_playback, string(R.string.halo_saver_missing_hint),
@@ -1050,19 +1118,28 @@ class Personalize(
         }
 
             }
+            PHONE_UPLOAD_TAB -> {
+                val card = LitePhoneCard(context, destination = PhoneDestination.Media)
+                col.add(card, top = 8f)
+                row(card.reset)
+            }
             4 -> {
         group {
-            choices(R.string.st_focus_style, string(when (LiteSettings.focusStyle) {
-                FocusStyle.HighContrast -> R.string.st_focus_high_hint
-                FocusStyle.Standard -> R.string.st_focus_standard_hint
-                FocusStyle.ClassicGlassSlide -> R.string.focus_classic_glass_slide_hint
-                else -> R.string.st_focus_standard_hint
-            }),
+            choices(R.string.st_focus_style, null,
                 listOf(FocusStyle.HighContrast to R.string.st_focus_high, FocusStyle.Standard to R.string.st_focus_standard, FocusStyle.ClassicGlassSlide to R.string.focus_classic_glass_slide),
-                LiteSettings.focusStyle) { LiteSettings.chooseFocusStyle(it); onLayout() }
-            choices(R.string.st_sounds, string(if (LiteSettings.uiSounds == UiSounds.Tv) R.string.st_sounds_tv_hint else R.string.st_sounds_hint),
-                listOf(UiSounds.Tv to R.string.st_sounds_tv, UiSounds.Aerial to R.string.st_sounds_aerial, UiSounds.Soft to R.string.st_sounds_soft, UiSounds.Off to R.string.st_off),
-                LiteSettings.uiSounds) { LiteSettings.chooseUiSounds(it); Sounds.prepare() }
+                LiteSettings.focusStyle, hintOf = { value -> string(when (value) {
+                    FocusStyle.HighContrast -> R.string.st_focus_high_hint
+                    FocusStyle.ClassicGlassSlide -> R.string.focus_classic_glass_slide_hint
+                    else -> R.string.st_focus_standard_hint
+                }) },
+            ) { LiteSettings.chooseFocusStyle(it); onLayout() }
+            choices(R.string.st_sounds, null,
+                UiSounds.entries.map { it to it.label },
+                LiteSettings.uiSounds, hintOf = { value -> when (value) {
+                    UiSounds.Off -> null
+                    else -> string(R.string.st_sounds_hint)
+                } },
+            ) { LiteSettings.chooseUiSounds(it); Sounds.prepare() }
         }
 
             }
@@ -1076,7 +1153,7 @@ class Personalize(
             7 -> {
                 group {
                     choices(R.string.halo_desktop_text_color, null,
-                        listOf(0 to R.string.halo_color_white, 1 to R.string.halo_color_gray, 2 to R.string.halo_color_black),
+                        listOf(DesktopText.AUTO to R.string.clock_color_auto, 0 to R.string.halo_color_white, 1 to R.string.halo_color_gray, 2 to R.string.halo_color_black),
                         LiteSettings.desktopTextColor) { LiteSettings.chooseDesktopTextColor(it); onLayout() }
                     choices(R.string.settings_icon_position, null,
                         listOf(0 to R.string.settings_icon_left, 1 to R.string.settings_icon_right, 2 to R.string.settings_icon_upper_right),
@@ -1084,6 +1161,18 @@ class Personalize(
                     choices(R.string.settings_icon_visibility, string(R.string.settings_icon_fade_hint),
                         listOf(0 to R.string.settings_icon_always, 1 to R.string.settings_icon_fade, 2 to R.string.settings_icon_hidden),
                         LiteSettings.settingsIconVisibility) { LiteSettings.chooseSettingsIconVisibility(it); onLayout() }
+                    val shortcutChips = DesktopShortcut.entries.map { shortcut ->
+                        Chip(context, string(shortcut.label), { shortcut in LiteSettings.desktopShortcuts }, settingOption = true).apply {
+                            action = {
+                                if (LiteSettings.toggleShortcut(shortcut)) {
+                                    onLayout()
+                                    markRecent()
+                                    refreshChips()
+                                } else Toast.makeText(context, R.string.lite_shortcuts_hint, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    settingRow(R.string.lite_shortcuts, string(R.string.lite_shortcuts_hint), shortcutChips)
                 }
             }
             6 -> {
@@ -1104,21 +1193,30 @@ class Personalize(
                     row(*cards.toTypedArray())
                 }
             }
-            else -> {
-        // The last row: one row says what it is; a title over it would only repeat it.
-        group(string(R.string.st_pin_hint)) {
-            choices(R.string.st_pin, null, listOf(false to R.string.st_pin_off, true to R.string.st_pin_on), LiteSettings.pinSet) { on ->
-                if (LiteSettings.pinSet != on) onPin(on)
+            5, 9 -> {
+                val kind = if (tab == 5) KidsKind.Kids else KidsKind.Elders
+                group {
+                    if (kind == KidsKind.Kids) {
+                        choices(R.string.st_pin, null,
+                            listOf(false to R.string.st_pin_off, true to R.string.st_pin_on), LiteSettings.pinSet) { on ->
+                            if (LiteSettings.pinSet != on) onPin(on)
+                        }
+                        card?.addView(note(context, string(R.string.st_pin_hint)).apply {
+                            setSingleLine(false)
+                            setPadding(Ui.pxi(14f), 0, Ui.pxi(14f), Ui.pxi(13f))
+                        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                    }
+                    val kids = Chip(context, string(if (tab == 5) R.string.settings_child_configure else R.string.settings_elder_configure),
+                        { false }, Glyph.ChevronRight, settingOption = true).apply {
+                        contentDescription = string(if (tab == 5) R.string.settings_child_configure else R.string.settings_elder_configure)
+                        action = { onKids(kind) }
+                    }
+                    settingRow(if (tab == 5) R.string.settings_children else R.string.settings_elders, null, listOf(kids))
+                }
             }
-            val kids = Chip(context, string(when {
-                !Kids.enabled -> R.string.st_off
-                Kids.kind == KidsKind.Kids -> R.string.kids_kind_kids
-                else -> R.string.kids_kind_elders
-            }), { false }, Glyph.ChevronRight).apply { action = onKids }
-            settingRow(R.string.st_kids, string(R.string.st_kids_hint), listOf(kids))
         }
-            }
-        }
+        headerRow = rowCount
+        if (!media) row(phone, avatar, recent)
     }
 
     private fun string(id: Int) = context.getString(id)
@@ -1134,7 +1232,7 @@ class Personalize(
      * A card of setting rows, as in tvOS Settings (white at 5%, corners 16), with one note under it
      * that follows the focused row, or says [note] when that row has none.
      */
-    private fun group(note: String? = null, rows: () -> Unit) {
+    private fun group(note: String? = null, footer: TextView? = null, rows: () -> Unit) {
         val box = object : LinearLayout(context) {
             private val tint = Shapes.Tint()
             init { orientation = VERTICAL; setWillNotDraw(false) }
@@ -1142,16 +1240,17 @@ class Personalize(
                 if (width > 0 && height > 0) tint.draw(canvas, Shapes.mask(width, height, Ui.px(16f)), 0f, 0f, 0x0DFFFFFF)
             }
         }
-        val noteView = note(context, note ?: "").apply {
+        val noteView = footer ?: note(context, note ?: "").apply {
             maxLines = 2
             tag = note
             setPadding(Ui.pxi(16f), Ui.pxi(7f), Ui.pxi(16f), 0)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.pxi(38f))
         }
+        noteView.tag = note
         card = box; cardNoteView = noteView; firstInCard = true
         rows()
         col.addView(box, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        col.addView(noteView)
+        if (footer == null) col.addView(noteView)
         card = null
     }
 
@@ -1161,7 +1260,7 @@ class Personalize(
      */
     private fun settingRow(label: Int, hint: String?, controls: List<Control>, value: View? = null) {
         val box = card ?: return
-        if (!firstInCard) box.addView(View(context).apply { setBackgroundColor(Ui.HAIRLINE) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1).apply { leftMargin = Ui.pxi(18f) })
+        if (!firstInCard) box.addView(View(context).apply { setBackgroundColor(HaloSettingsMaterial.divider) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1).apply { leftMargin = Ui.pxi(18f); rightMargin = Ui.pxi(18f) })
         firstInCard = false
         // A fixed label column keeps every option row aligned; wrap before the focus can clip.
         val contentWidth = LiteSettingsGeometry.contentWidth().coerceAtLeast(Ui.pxi(220f))
@@ -1169,6 +1268,7 @@ class Personalize(
         val chunks = ArrayList<MutableList<Control>>()
         var used = 0
         for (control in controls) {
+            control.settingsMaterial = true
             control.measure(View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
             val needed = control.measuredWidth + Ui.pxi(6f)
             if (chunks.isEmpty() || (chunks.last().isNotEmpty() && used + needed > capacity)) {
@@ -1196,13 +1296,23 @@ class Personalize(
     }
 
     /** A row of chips for one of a few values; [labels] are string ids or the text itself. */
-    private fun <T> choices(label: Int, hint: String?, labels: List<Pair<T, Any>>, current: T, choose: (T) -> Unit) {
+    private fun <T> choices(
+        label: Int, hint: String?, labels: List<Pair<T, Any>>, current: T,
+        hintOf: ((T) -> String?)? = null,
+        choose: (T) -> Unit,
+    ) {
         val chips = labels.map { (v, text) ->
-            Chip(context, if (text is Int) string(text) else text.toString(), { current == v }, settingOption = true).apply {
-                action = { if (current != v) { choose(v); refreshChips() } }
+            val caption = if (text is Int) string(text) else text.toString()
+            Chip(context, caption, { current == v }, settingOption = true, compact = label == R.string.st_sounds).apply {
+                contentDescription = caption
+                action = { if (current != v) { choose(v); markRecent(); refreshChips() } }
             }
         }
         settingRow(label, hint, chips)
+        if (hintOf != null) {
+            val note = checkNotNull(cardNoteView)
+            chips.forEachIndexed { index, chip -> hints[chip] = hintOf(labels[index].first) to note }
+        }
     }
 
     /** Where the weather is for and what it is now; the city is set on the phone page. */
@@ -1216,6 +1326,7 @@ class Personalize(
                 Weather.Kind.Fog -> R.string.wx_fog
                 Weather.Kind.Rain -> R.string.wx_rain
                 Weather.Kind.Snow -> R.string.wx_snow
+                Weather.Kind.Unknown -> R.string.weather_unknown
                 Weather.Kind.Thunder -> R.string.wx_thunder
             })
             listOfNotNull(Weather.place, context.getString(R.string.weather_temperature, w.celsius) + " $kind").joinToString(" · ")
@@ -1257,7 +1368,7 @@ class Personalize(
                     for (other in thumbs) other.invalidate()
                     onWallpaper(wp.id)
                 }
-                faces.get("${wp.id}:${Ui.pxi(168f)}:${Ui.pxi(94f)}")?.let { t.picture = it }
+                faces.get("${Wallpapers.previewKey(wp.id)}:${Ui.pxi(168f)}:${Ui.pxi(94f)}")?.let { t.picture = it }
                 line.addView(t, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     if (focusRow.isNotEmpty()) leftMargin = Ui.pxi(8f)
                 })
@@ -1290,10 +1401,12 @@ class Personalize(
         thumbnailTask = thumbnailWorker.submit {
             for ((t, wp) in todo) {
                 if (generation != thumbnailGeneration) break
-                val pic = runCatching { Wallpapers.thumbnail(wp.id) }.getOrNull() ?: continue
+                val pictureId = Wallpapers.resolve(wp.id)?.id ?: continue
+                val key = Wallpapers.previewKey(pictureId)
+                val pic = runCatching { Wallpapers.thumbnail(pictureId) }.getOrNull() ?: continue
                 if (generation != thumbnailGeneration) break
                 val face = Shapes.face(pic, w, h, Ui.px(12f), 0f)
-                faces.put("${wp.id}:$w:$h", face)
+                faces.put("$key:$w:$h", face)
                 // Post to the panel, not a detached child whose private queue may retain it.
                 post { if (generation == thumbnailGeneration) t.picture = face }
             }
@@ -1360,7 +1473,10 @@ private class HaloSettingsPreview(context: Context) : View(context) {
 class HiddenApps(context: Context, close: () -> Unit, apps: List<AppEntry>, unhide: (AppEntry) -> Unit) : Sheet(context, close) {
     init {
         addView(View(context).apply { setBackgroundColor(0x73000000) }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        val panel = GlassBox(context, 24f)
+        val panel = FrameLayout(context).apply {
+            @Suppress("DEPRECATION")
+            setBackgroundDrawable(HaloSettingsMaterial.panel(Ui.px(22f)))
+        }
         addView(panel, LayoutParams(Ui.pxi(320f), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
             topMargin = Ui.pxi(24f); rightMargin = Ui.pxi(32f)
         })

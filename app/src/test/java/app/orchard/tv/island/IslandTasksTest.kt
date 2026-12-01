@@ -67,18 +67,28 @@ class IslandTasksTest {
         second.cancelAndJoin()
     }
 
-    @Test fun updateCompletionRequiresAnObservedDownloadAndExpires() {
-        val updates = IslandUpdateProgress()
-        assertNull(updates.onReady(1))
-        assertEquals(IslandProgress(IslandTask.Update, 50), updates.onDownload(0.5f))
-        updates.reset()
-        assertNull(updates.onReady(2))
-        updates.onDownload(0.9f)
-        val saved = updates.onReady(10_000)
-        assertEquals(IslandProgress(IslandTask.Update, finishedAt = 10_000), saved)
-        assertEquals(0L, saved?.remaining(16_000))
-        assertEquals(saved, preferredTask(IslandProgress(IslandTask.Video, 55), saved))
+    @Test fun anUpdateFinishedOffHomeIsRestoredWhileItsNoticeIsFresh() {
+        assertNull(readyIslandResult(10_000L, 16_000L))
+        val saved = readyIslandResult(10_000L, 10_001L)
+        assertEquals(IslandProgress(IslandTask.Update, finishedAt = 10_000L), saved)
+        assertEquals(IslandTask.Video, preferredTask(IslandProgress(IslandTask.Video, 55), saved)?.task)
         assertEquals(IslandTask.Photos, preferredTask(IslandProgress(IslandTask.Photos, finishedAt = 10_001), saved)?.task)
+    }
+
+    @Test fun whenTheSecondUploadEndsTheEarlierOneKeepsItsProgress() = runBlocking {
+        val events = IslandTransferEvents { 5L }
+        var shown: IslandProgress? = null
+        val observer = launch(start = CoroutineStart.UNDISPATCHED) { events.observe().collect { shown = it } }
+        val first = checkNotNull(events.begin(IslandTask.Photos))
+        first.track(ByteArrayInputStream(ByteArray(100)), 100).skip(35)
+        val second = checkNotNull(events.begin(IslandTask.Video))
+        second.finish(true)
+        yield()
+        assertEquals(IslandProgress(IslandTask.Photos, 35), shown)
+        first.finish(false)
+        yield()
+        assertEquals(IslandProgress(IslandTask.Video, finishedAt = 5L), shown)
+        observer.cancelAndJoin()
     }
 
     @Test fun eligibilityRequiresUncoveredActiveHome() {

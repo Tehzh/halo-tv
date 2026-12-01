@@ -76,6 +76,7 @@ class IconLibraryTest {
         prefs.edit().putInt("checked_by", app.orchard.tv.BuildConfig.VERSION_CODE)
             .putLong("checked_at", System.currentTimeMillis()).commit()
         IconLibrary.init(context)
+        IconLibrary.loadCachedCatalog()
         assertTrue(IconLibrary.choices("a.b").isEmpty())
         assertFalse(prefs.contains("checked_by"))
         assertFalse(prefs.contains("checked_at"))
@@ -92,6 +93,7 @@ class IconLibraryTest {
         picture("a.b-1.png")
         picture("a.b-3.jpg")
         IconLibrary.init(context)
+        IconLibrary.loadCachedCatalog()
 
         assertEquals(listOf("le5inioo", "aerial"), IconLibrary.choices("a.b").map { it.id })
         assertEquals("le5inioo", IconLibrary.chosen("a.b")?.id)
@@ -131,6 +133,7 @@ class IconLibraryTest {
             Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
         }
         IconLibrary.init(context)
+        IconLibrary.loadCachedCatalog()
         val before = IconLibrary.stamp("a.b")
         IconLibrary.choose("a.b", IconLibrary.Pick.Library, "default", "c.d")
         assertEquals("c.png", IconLibrary.file("a.b")?.name)

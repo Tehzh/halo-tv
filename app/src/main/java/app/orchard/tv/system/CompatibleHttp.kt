@@ -15,10 +15,10 @@ import javax.net.ssl.SSLSocketFactory
 
 /**
  * HTTP for Lite's downloads (icon library, weather). Android 4.1-4.4 support TLS 1.2 but leave it
- * off, and most sites now refuse anything older: [open] turns on every TLS version the system has.
+ * off, and most sites now refuse anything older: [open] enables TLS 1.2 where the provider supports it.
  */
 object CompatibleHttp {
-    private var roots: ByteArray? = null
+    @Volatile private var roots: ByteArray? = null
 
     fun init(context: android.content.Context) {
         if (Build.VERSION.SDK_INT < 24 && roots == null) roots = context.resources.openRawResource(R.raw.wallpaper_roots).use { it.readBytes() }
@@ -47,10 +47,14 @@ object CompatibleHttp {
         })
     }
 
-    private val tls: SSLSocketFactory? by lazy {
-        if (Build.VERSION.SDK_INT >= 24) null
-        else runCatching { AllProtocols(SSLContext.getInstance("TLS").apply { init(null, trust(roots), null) }.socketFactory) }.getOrNull()
-    }
+    private fun makeTls(pem: ByteArray?): SSLSocketFactory =
+        AllProtocols(SSLContext.getInstance("TLS").apply { init(null, trust(pem), null) }.socketFactory)
+
+    // A request made during process startup must not cache a factory without the later CA roots.
+    private val systemTls by lazy { makeTls(null) }
+    private val wallpaperTls by lazy { runCatching { makeTls(requireNotNull(roots)) }.getOrElse { systemTls } }
+    private val tls: SSLSocketFactory?
+        get() = if (Build.VERSION.SDK_INT >= 24) null else if (roots == null) systemTls else wallpaperTls
 
     @Volatile private var appleThumbnailTls: SSLSocketFactory? = null
 
@@ -80,38 +84,54 @@ object CompatibleHttp {
         if (this is HttpsURLConnection) tls?.let { sslSocketFactory = it }
     }
 
-    fun text(url: String): String {
+    fun text(url: String, limit: Int = 2 * 1024 * 1024, attach: (HttpURLConnection) -> Unit = {}): String =
+        java.io.ByteArrayOutputStream().also { bounded(url, limit, it, attach) }.toString("UTF-8")
+
+    private fun bounded(url: String, limit: Int, output: java.io.OutputStream, attach: (HttpURLConnection) -> Unit = {}) {
+        if (URL(url).protocol != "https") throw java.io.IOException("HTTPS required")
         val c = open(url)
         try {
-            if (c.responseCode !in 200..299) error("HTTP ${c.responseCode}")
-            return c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-        } finally {
-            c.disconnect()
-        }
+            attach(c)
+            if (c.responseCode !in 200..299 || c.url.protocol != "https") throw java.io.IOException("Invalid response")
+            if (c.contentLength > limit) throw java.io.IOException("Download limit exceeded")
+            val start = android.os.SystemClock.elapsedRealtime()
+            c.inputStream.use { input ->
+                val buffer = ByteArray(8192)
+                var total = 0L
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > limit || android.os.SystemClock.elapsedRealtime() - start > 120_000L)
+                        throw java.io.IOException("Download limit exceeded")
+                    output.write(buffer, 0, count)
+                }
+            }
+        } finally { c.disconnect() }
     }
 
-    /** Into a temporary file first, so a broken download never stands as the file. */
     fun download(url: String, to: File) {
-        val tmp = File(to.path + ".part")
-        val c = open(url)
+        val part = File.createTempFile("halo-download-", ".part", to.absoluteFile.parentFile)
         try {
-            if (c.responseCode !in 200..299) error("HTTP ${c.responseCode}")
-            c.inputStream.use { input -> java.io.FileOutputStream(tmp).use { input.copyTo(it) } }
-        } finally {
-            c.disconnect()
-        }
-        if (!tmp.renameTo(to)) { tmp.delete(); error("could not keep $to") }
+            part.outputStream().use { bounded(url, 32 * 1024 * 1024, it) }
+            if (!part.renameTo(to)) throw java.io.IOException("Cannot save download")
+        } finally { part.delete() }
     }
 }
 
-/** Turns on every protocol the system supports, TLS 1.2 included where it is off by default. */
+/** Retains enabled TLS versions and enables supported modern versions on older providers. */
 private class AllProtocols(private val base: SSLSocketFactory) : SSLSocketFactory() {
     private fun on(s: Socket): Socket {
-        if (s is SSLSocket) s.enabledProtocols = s.supportedProtocols.filter { it.startsWith("TLS") }.toTypedArray()
+        if (s is SSLSocket) {
+            val supported = s.supportedProtocols
+            val modern = listOf("TLSv1.2", "TLSv1.3").filter { it in supported }
+            s.enabledProtocols = (s.enabledProtocols.filter { it.startsWith("TLS") } + modern).distinct().toTypedArray()
+        }
         return s
     }
     override fun getDefaultCipherSuites(): Array<String> = base.defaultCipherSuites
     override fun getSupportedCipherSuites(): Array<String> = base.supportedCipherSuites
+    override fun createSocket(): Socket = on(base.createSocket())
     override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean) = on(base.createSocket(s, host, port, autoClose))
     override fun createSocket(host: String, port: Int) = on(base.createSocket(host, port))
     override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int) = on(base.createSocket(host, port, localHost, localPort))

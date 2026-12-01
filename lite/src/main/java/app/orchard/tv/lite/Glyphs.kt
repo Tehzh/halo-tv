@@ -18,7 +18,7 @@ import kotlin.math.tan
  * The full app's glyphs (ui/theme/Glyphs.kt): filled Material Symbols Rounded, whose path data
  * GlyphPaths (copied from the full app at build time) holds in the symbols' 960-unit box.
  */
-enum class Glyph { Folder, Pencil, Wifi, Ethernet, Offline, Gear, Input, Speaker, SpeakerMuted, Switches, EyeSlash, Move, Info, Coffee, Trash, ChevronRight, ChevronLeft, Check, Hdmi, Antenna, Av, Sun, Photo, Play, Bag, CloudSun, Calendar, Cast, Shield, Globe, Moon, Cloud, CloudRain, CloudSnow, CloudFog, CloudBolt, Download, Power, Usb, Home, Kids }
+enum class Glyph { Avatar, LayoutSettings, ControlInput, ControlClean, Dock, Folder, Phone, Pencil, Wifi, Ethernet, Offline, Gear, Input, Speaker, SpeakerMuted, Switches, EyeSlash, Move, Info, Coffee, Trash, ChevronRight, ChevronLeft, Check, Hdmi, Antenna, Av, Sun, Photo, Play, Bag, CloudSun, Calendar, Cast, Shield, Globe, Moon, Cloud, CloudRain, CloudSnow, CloudFog, CloudBolt, Download, Power, Usb, Home, Kids, Mic }
 
 object Glyphs {
     /** [level] picks the variant of Wi-Fi (signal) and Speaker (volume): 0 to 1. Null for Switches, drawn by hand. */
@@ -30,6 +30,11 @@ object Glyphs {
         }
         Glyph.Ethernet -> GlyphPaths.LAN
         Glyph.Offline -> GlyphPaths.WIFI_OFF
+        Glyph.Avatar -> "M480,-860 A190,190 0 1,1 480,-480 A190,190 0 1,1 480,-860 Z M140,-190 C140,-350 280,-430 480,-430 C680,-430 820,-350 820,-190 L820,-120 L140,-120 Z"
+        Glyph.LayoutSettings -> GlyphPaths.LAYOUT_SETTINGS
+        Glyph.ControlInput -> GlyphPaths.CONTROL_INPUT
+        Glyph.ControlClean -> GlyphPaths.CONTROL_CLEAN
+        Glyph.Dock -> GlyphPaths.DOCK
         Glyph.Gear -> GlyphPaths.SETTINGS
         Glyph.Input -> GlyphPaths.INPUT
         Glyph.Speaker -> when {
@@ -41,6 +46,7 @@ object Glyphs {
         Glyph.Switches -> null
         Glyph.EyeSlash -> GlyphPaths.VISIBILITY_OFF
         Glyph.Move -> GlyphPaths.OPEN_WITH
+        Glyph.Phone -> GlyphPaths.PHONE
         Glyph.Folder -> GlyphPaths.FOLDER
         Glyph.Pencil -> GlyphPaths.EDIT
         Glyph.Info -> GlyphPaths.INFO
@@ -72,6 +78,7 @@ object Glyphs {
         Glyph.Usb -> GlyphPaths.USB
         Glyph.Home -> GlyphPaths.HOME
         Glyph.Kids -> GlyphPaths.KIDS
+        Glyph.Mic -> GlyphPaths.MIC
     }
 
     private val parsed = HashMap<String, Path>()
@@ -80,17 +87,33 @@ object Glyphs {
     fun path(data: String): Path = synchronized(parsed) { parsed.getOrPut(data) { SvgPath.parse(data) } }
 
     /** Draws [glyph] filling an [s]-sized square at the canvas origin. */
-    fun draw(canvas: Canvas, glyph: Glyph, s: Float, paint: Paint, level: Float = 1f) {
+    fun draw(canvas: Canvas, glyph: Glyph, s: Float, paint: Paint, level: Float = 1f, fit: Boolean = false) {
         val data = data(glyph, level)
         if (data == null) {
             canvas.drawPath(switches(s), paint)
             return
         }
+        val symbol = path(data)
+        if (fit) {
+            val bounds = android.graphics.RectF()
+            symbol.computeBounds(bounds, true)
+            val extent = maxOf(bounds.width(), bounds.height())
+            if (extent > 0f) {
+                val factor = s * 0.82f / extent
+                canvas.save()
+                canvas.translate(s / 2f, s / 2f)
+                canvas.scale(factor, factor)
+                canvas.translate(-bounds.centerX(), -bounds.centerY())
+                canvas.drawPath(symbol, paint)
+                canvas.restore()
+                return
+            }
+        }
         canvas.save()
         canvas.scale(s / 960f, s / 960f)
         // The symbols' box runs from y = -960 to 0.
         canvas.translate(0f, 960f)
-        canvas.drawPath(path(data), paint)
+        canvas.drawPath(symbol, paint)
         canvas.restore()
     }
 
@@ -100,11 +123,11 @@ object Glyphs {
      * [glyph] at [size] px in [color], rasterized once at twice the size and scaled down, as the
      * full app does for UI glyphs (paths drawn live came out jagged on some TV GPUs).
      */
-    fun image(glyph: Glyph, size: Int, color: Int, level: Float = 1f): Bitmap {
-        val key = listOf(glyph, size, color, data(glyph, level) ?: "")
+    fun image(glyph: Glyph, size: Int, color: Int, level: Float = 1f, fit: Boolean = false): Bitmap {
+        val key = listOf(glyph, size, color, data(glyph, level) ?: "", fit)
         synchronized(images) { images[key]?.let { return it } }
         val large = Bitmap.createBitmap(size * 2, size * 2, Bitmap.Config.ARGB_8888)
-        draw(Canvas(large), glyph, size * 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }, level)
+        draw(Canvas(large), glyph, size * 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }, level, fit)
         val small = Bitmap.createScaledBitmap(large, size, size, true)
         if (small !== large) large.recycle()
         synchronized(images) { images[key] = small }

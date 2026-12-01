@@ -20,7 +20,7 @@ class LocalSaverPicker(context: Context, close: () -> Unit, private val video: B
     private var page = 0
     @Volatile private var generation = 0
     init {
-        setBackgroundColor(0xFF1D2A3A.toInt())
+        setBackgroundDrawable(HaloSettingsMaterial.background(context))
         addView(col, FrameLayout.LayoutParams(Ui.pxi(740f), -2, Gravity.CENTER))
         col.addView(context.label(context.getString(R.string.halo_saver_pick), 22f, 600))
         loader.execute {

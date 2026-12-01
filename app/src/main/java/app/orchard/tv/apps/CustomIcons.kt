@@ -57,11 +57,7 @@ object CustomIcons {
     /** The app's picture at a size sufficient for this TV's tile, or null. Off the main thread. */
     fun load(pkg: String): Bitmap? {
         if (!has(pkg)) return null
-        // The saved 1280x720 image is useful on a 4K TV, but decoding all its pixels for a
-        // 368px tile on the owner's 1080p TCL briefly costs 3.5 MiB per app during a reload.
-        // A 640px sample still exceeds the focused tile's drawn width on this TV.
-        val sample = if (TileArtFactory.W <= 400) 2 else 1
-        return BitmapFactory.decodeFile(fileFor(pkg).path, BitmapFactory.Options().apply { inSampleSize = sample })
+        return decodeTileFile(fileFor(pkg))
     }
 
     /** Stores [input] as the app's picture. Off the main thread; false if it is not an image. */

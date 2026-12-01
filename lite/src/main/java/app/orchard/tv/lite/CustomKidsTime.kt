@@ -8,7 +8,7 @@ import android.widget.EditText
 import android.widget.Toast
 
 
-internal fun customKidsTime(context: Context, label: String, current: Int, clock: Boolean, save: (Int) -> Unit) {
+internal fun customKidsTime(context: Context, label: String, current: Int, clock: Boolean, maxMinutes: Int = 1440, save: (Int) -> Unit) {
     if (clock) {
         val value = current.takeIf { it in 1..1439 } ?: 20 * 60
         TimePickerDialog(context, { _, hour, minute ->
@@ -27,8 +27,12 @@ internal fun customKidsTime(context: Context, label: String, current: Int, clock
     dialog.setOnShowListener {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val value = input.text.toString().toIntOrNull()
-            if (value == null || value !in 1..1440) Toast.makeText(context, R.string.halo_kids_invalid_minutes, Toast.LENGTH_LONG).show()
-            else { save(value); dialog.dismiss() }
+            if (value == null || value !in 1..maxMinutes) {
+                Toast.makeText(context, context.getString(R.string.kids_minutes_range, maxMinutes), Toast.LENGTH_LONG).show()
+            } else {
+                save(value)
+                dialog.dismiss()
+            }
         }
     }
     dialog.show()

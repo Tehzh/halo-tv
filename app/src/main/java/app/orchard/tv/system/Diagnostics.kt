@@ -49,7 +49,7 @@ object Diagnostics {
     )
 
     // AerialDiag is in DiagLog already; AerialWeather names the city.
-    private val LOG_TAGS = listOf("AerialGuard", "AerialUpdates", "AerialStream", "AerialWallpaper", "AerialKonkaSources", "AndroidRuntime")
+    private val LOG_TAGS = listOf("HaloQuizPause", "AerialGuard", "AerialUpdates", "AerialStream", "AerialWallpaper", "AerialKonkaSources", "AndroidRuntime")
 
     /**
      * Whether ART has compiled Aerial with its profile yet. Installed without install.sh (which runs
@@ -117,11 +117,12 @@ object Diagnostics {
         appendLine()
         appendLine("**Takeover**")
         appendLine("```")
-        val accessibility = secure(context, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
         val guardHealth = app.orchard.tv.guard.GuardHealth.read(context)
         appendLine("Home Guard  configured=${guardHealth.configured} enabled=${guardHealth.enabled} running=${guardHealth.running}")
         appendLine("  recovery secure=${guardHealth.secureSettingsGranted} restricted_blocked=${guardHealth.restrictedSettingsBlocked ?: "unknown"} other_guards=${guardHealth.otherGuardPackages.joinToString().ifEmpty { "none" }}")
-        appendLine("  accessibility services: ${accessibility ?: "-"}")
+        val autoSync = runCatching { android.content.ContentResolver.getMasterSyncAutomatically() }.getOrNull()
+        appendLine("  system automatic sync: ${autoSync ?: "unknown"}")
+        appendLine("  ${HomeGuardService.keyDiagnosticState()}")
         appendLine("Revival     notification listener allowed=${NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)}, revivals in 10 min=${GuardSetup.revivedOften(context).let { if (it) "3 or more" else "fewer than 3" }}")
         appendLine("Grants      WRITE_SECURE_SETTINGS=${granted(context, Manifest.permission.WRITE_SECURE_SETTINGS)}" +
             " overlay=${Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(context)}" +
@@ -132,7 +133,14 @@ object Diagnostics {
         appendLine("ADB         adb_enabled=${global(context, Settings.Global.ADB_ENABLED)} keep_adb=${GuardSetup.keepAdb(context)} guard_off_in_standby=${GuardSetup.offInStandby(context)}")
         appendLine("            keep_adb_check=${GuardSetup.adbRecoveryState}")
         appendLine("Screensaver enabled=${secure(context, "screensaver_enabled")} components=${secure(context, "screensaver_components")} Aerial's=${Wallpapers.screensaver}")
-        appendLine("Sounds      sound_effects_enabled=${system(context, Settings.System.SOUND_EFFECTS_ENABLED)}")
+        // TCL's "open at power-on", which install.sh sets and Aerial cannot write back itself (a
+        // private system setting): whether an update left it, for a report like issue #1781's.
+        val bootApp = system(context, "boot_app_componentname")
+        val bootKept = global(context, "aerial_boot_app_componentname")
+        if (bootApp != null || bootKept != null) {
+            appendLine("Boot app    boot_app_mode=${system(context, "boot_app_mode")} boot_app_componentname=$bootApp; install.sh kept ${bootKept ?: "-"}")
+        }
+        appendLine("Sounds     sound_effects_enabled=${system(context, Settings.System.SOUND_EFFECTS_ENABLED)}")
         appendLine("Effects     ${AerialSettings.effects.key}, lite=${AerialSettings.lite}; ${DeviceClass.describe(context)}")
         appendLine("Compiled    ${compiled(context)}")
         appendLine("Frames      ${FrameStats.summary()}")
@@ -160,7 +168,7 @@ object Diagnostics {
         appendLine("**Brightness**")
         appendLine("```")
         appendLine("Aerial can set it: ${Brightness.level(context) != null}")
-        appendLine("  global picture_backlight=${global(context, "picture_backlight")}  system screen_brightness=${system(context, Settings.System.SCREEN_BRIGHTNESS)} mode=${system(context, Settings.System.SCREEN_BRIGHTNESS_MODE)}")
+        appendLine("  global picture_backlight=${global(context, "picture_backlight")} xiaomi_picture_backlight=${global(context, "xiaomi_picture_backlight")}  system screen_brightness=${system(context, Settings.System.SCREEN_BRIGHTNESS)} mode=${system(context, Settings.System.SCREEN_BRIGHTNESS_MODE)}")
         appendLine("```")
 
         appendLine()

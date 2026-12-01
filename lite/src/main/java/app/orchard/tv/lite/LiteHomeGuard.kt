@@ -16,10 +16,15 @@ import android.view.accessibility.AccessibilityEvent
 class LiteHomeGuard : AccessibilityService() {
     private val homeKey = GuardHomeKey()
     private var bootPending = false
+    private var currentKidsWindow: ComponentName? = null
+    private var previousKidsWindow: ComponentName? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         bootPending = inBootWindow() && !bootHandled(this)
+        previousKidsWindow = null
+        currentKidsWindow = null
+        Kids.clearQuizOrigin()
         instance = this
         listeners.toList().forEach { it() }
     }
@@ -29,6 +34,17 @@ class LiteHomeGuard : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString()
+            val cls = event.className?.toString()
+            val window = if (Kids.active && Kids.kind == KidsKind.Kids && pkg != null && cls != null)
+                ComponentName(pkg, if (cls.startsWith('.')) pkg + cls else cls) else null
+            if (window == null || window != currentKidsWindow) {
+                previousKidsWindow = if (window == null) null else currentKidsWindow
+                currentKidsWindow = window
+            }
+            Kids.onQuizWindowChanged(window)
+        }
         if (!bootPending) return
         if (!inBootWindow() || bootHandled(this)) {
             bootPending = false
@@ -61,7 +77,11 @@ class LiteHomeGuard : AccessibilityService() {
         true
     }.getOrDefault(false)
 
-    override fun onInterrupt() = Unit
+    override fun onInterrupt() {
+        previousKidsWindow = null
+        currentKidsWindow = null
+        Kids.onQuizWindowChanged(null)
+    }
 
     override fun onUnbind(intent: Intent?): Boolean {
         disconnected()
@@ -76,6 +96,7 @@ class LiteHomeGuard : AccessibilityService() {
     private fun disconnected() {
         if (instance !== this) return
         instance = null
+        onInterrupt()
         listeners.toList().forEach { it() }
     }
 
@@ -97,6 +118,12 @@ class LiteHomeGuard : AccessibilityService() {
         }
 
         fun connected() = instance != null
+        internal fun quizWindow() = instance?.currentKidsWindow
+        internal fun coveredByQuiz(context: Context, player: ComponentName): Boolean {
+            val guard = instance ?: return false
+            return guard.currentKidsWindow == ComponentName(context, HomeActivity::class.java) &&
+                guard.previousKidsWindow == player
+        }
         fun observe(listener: () -> Unit) { listeners.add(listener) }
         fun removeObserver(listener: () -> Unit) { listeners.remove(listener) }
 

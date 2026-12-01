@@ -2,10 +2,10 @@ package app.orchard.tv.ui.control
 
 import androidx.compose.ui.focus.onFocusChanged
 import app.orchard.tv.ui.components.smoothBackground
+import app.orchard.tv.ui.components.smoothBorder
 
 import app.orchard.tv.guard.GuardActivation
 import app.orchard.tv.guard.GuardBootWatch
-import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.widget.Toast
@@ -65,6 +65,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.animation.core.snap
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -110,7 +111,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.orchard.tv.guard.HomeGuardService
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.window.Dialog
+import app.orchard.tv.ui.components.RemoteDialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -121,6 +122,7 @@ import app.orchard.tv.BuildConfig
 import app.orchard.tv.HomeViewModel
 import app.orchard.tv.Overlay
 import app.orchard.tv.R
+import app.orchard.tv.wallpaper.DesktopText
 import app.orchard.tv.apps.SourceLooks
 import app.orchard.tv.settings.AerialSettings
 import app.orchard.tv.settings.Effects
@@ -129,7 +131,6 @@ import app.orchard.tv.settings.RestrictedKind
 import app.orchard.tv.ui.home.kidsTimeLine
 import app.orchard.tv.system.HisenseLaserPanel
 import app.orchard.tv.system.HomeStatus
-import app.orchard.tv.system.LaunchFallback
 import app.orchard.tv.system.NetKind
 import app.orchard.tv.system.SourceKind
 import app.orchard.tv.system.Sounds
@@ -139,7 +140,6 @@ import app.orchard.tv.ui.components.Pressable
 import app.orchard.tv.ui.components.consumeTaps
 import app.orchard.tv.ui.components.dismissOnTap
 import app.orchard.tv.ui.components.liquidGlass
-import app.orchard.tv.ui.wallpaper.DonationDialog
 import app.orchard.tv.ui.home.MenuRow
 import app.orchard.tv.ui.home.VpnBadge
 import app.orchard.tv.ui.home.dateText
@@ -165,22 +165,19 @@ fun ControlCenter(
     visible: Boolean,
     page: CcPage,
     vm: HomeViewModel,
-    now: LocalDateTime,
+    clockNow: State<LocalDateTime>,
     onOpen: (android.content.Intent) -> Unit,
     onClose: () -> Unit,
     /** Draw the closed panel once, nearly transparent, so that its first opening is not its first draw (HomeScreen). */
     warm: Boolean = false,
     /** Home is on its top row: no tiles under the panel, only the wallpaper (see liquidGlass). */
     onShelf: Boolean = false,
+    focusInputSettings: Boolean = false,
 ) {
     val reducedMotion = LocalReducedMotion.current
     BackHandler(enabled = visible) {
-        when (page) {
-            CcPage.Main -> onClose()
-            CcPage.Inputs -> vm.overlay = Overlay.ControlCenter(CcPage.Main)
-            CcPage.InputSettings -> vm.overlay = Overlay.ControlCenter(CcPage.Inputs)
-            CcPage.Update, CcPage.Setup -> vm.overlay = Overlay.ControlCenter(CcPage.Main)
-        }
+        if (page == CcPage.Main) onClose()
+        else (vm.overlay as? Overlay.ControlCenter)?.let { vm.overlay = it.back() }
     }
 
     LaunchedEffect(visible) { if (visible) Updates.checkIfStale(maxAgeMs = Updates.CONTROL_CENTER_MAX_AGE_MS) }
@@ -252,10 +249,10 @@ fun ControlCenter(
                     ) { p ->
                         Box(Modifier.padding(16.dp)) {
                             when (p) {
-                                CcPage.Main -> if (Restricted.active) KidsPage(vm, now, visible && active)
-                                    else MainPage(vm, now, takeFocus = visible && active, poll = visible && active, onOpen = onOpen)
-                                CcPage.Inputs -> InputsPage(vm, visible && active, onOpen)
-                                CcPage.InputSettings -> InputSettingsPage(vm, visible && active)
+                                CcPage.Main -> if (Restricted.active) KidsPage(vm, clockNow.value, visible && active)
+                                    else MainPage(vm, takeFocus = visible && active && page == p, poll = visible && active && page == p, onOpen = onOpen)
+                                CcPage.Inputs -> InputsPage(vm, visible && active && page == p, focusInputSettings, onOpen)
+                                CcPage.InputSettings -> InputSettingsPage(vm, visible && active && page == p)
                                 CcPage.Update -> UpdatePage(vm, visible && active)
                                 CcPage.Setup -> SetupPage(vm, visible && active, onOpen)
                             }
@@ -311,35 +308,38 @@ private fun KidsPage(vm: HomeViewModel, now: LocalDateTime, takeFocus: Boolean) 
 }
 
 @Composable
-private fun MainPage(vm: HomeViewModel, now: LocalDateTime, takeFocus: Boolean, poll: Boolean, onOpen: (android.content.Intent) -> Unit) {
-    var donationOpen by remember { mutableStateOf(false) }
+private fun MainPage(vm: HomeViewModel, takeFocus: Boolean, poll: Boolean, onOpen: (android.content.Intent) -> Unit) {
+    val supportFocus = remember { FocusRequester() }
+    val settingsFocus = remember { FocusRequester() }
+    val setupFocus = remember { FocusRequester() }
+    val updateFocus = remember { FocusRequester() }
+    val inputsFocus = remember { FocusRequester() }
+    val bootFocus = remember { FocusRequester() }
     var noticeOpen by remember { mutableStateOf(false) }
     var colorOpen by remember { mutableStateOf(false) }
     var performanceOpen by remember { mutableStateOf(false) }
     var powerConfirmOpen by remember { mutableStateOf(false) }
-    if (takeFocus && donationOpen) DonationDialog { donationOpen = false }
-    if (takeFocus && noticeOpen) HaloNoticeDialog { noticeOpen = false }
-    if (takeFocus && colorOpen) DesktopColorDialog { colorOpen = false }
-    if (takeFocus && performanceOpen) PerformanceDialog { performanceOpen = false }
-    val context = LocalContext.current
-    if (takeFocus && powerConfirmOpen) ControlPopup(onDismiss = { powerConfirmOpen = false }) {
-        Column(Modifier.width(360.dp).consumeTaps().liquidGlass(20.dp, translucent = true).padding(20.dp)) {
-            BasicText(stringResource(R.string.halo_power), style = Type.Headline)
-            Spacer(Modifier.height(12.dp))
-            BasicText(stringResource(R.string.halo_power_warning), style = Type.Body)
-            Spacer(Modifier.height(14.dp))
-            ControlMenuRow(Glyph.Power, stringResource(R.string.halo_power_continue), onClick = {
-                powerConfirmOpen = false
-                if (!HomeGuardService.showPowerMenu()) Toast.makeText(context, R.string.halo_power_unavailable, Toast.LENGTH_LONG).show()
-            })
-            ControlMenuRow(Glyph.ChevronLeft, stringResource(android.R.string.cancel), onClick = { powerConfirmOpen = false })
+    val noticeFocus = remember { FocusRequester() }
+    val powerFocus = remember { FocusRequester() }
+    val colorFocus = remember { FocusRequester() }
+    val performanceFocus = remember { FocusRequester() }
+    var restore by remember { mutableStateOf<FocusRequester?>(null) }
+    LaunchedEffect(restore, takeFocus) {
+        if (takeFocus && restore != null) {
+            withFrameNanos { }
+            runCatching { restore?.requestFocus() }
+            restore = null
         }
     }
+    if (takeFocus && noticeOpen) HaloNoticeDialog { noticeOpen = false; restore = noticeFocus }
+    if (takeFocus && colorOpen) DesktopColorDialog { colorOpen = false; restore = colorFocus }
+    if (takeFocus && performanceOpen) PerformanceDialog { performanceOpen = false; restore = performanceFocus }
+    val context = LocalContext.current
+    if (takeFocus && powerConfirmOpen) PowerConfirmation { powerConfirmOpen = false; restore = powerFocus }
     val laser = remember { HisenseLaserPanel.usable(context) }
     val showsVolume = remember { OutputDevice.showsVolume(context) }
     val showsBrightness = remember { OutputDevice.showsBrightness() && !SystemProbe.hidesBrightness(context) }
     PollBrightness(vm, laser, enabled = poll)
-    val scope = rememberCoroutineScope()
     val first = remember { FocusRequester() }
     val volumeFocus = remember { FocusRequester() }
     val brightnessFocus = remember { FocusRequester() }
@@ -349,71 +349,55 @@ private fun MainPage(vm: HomeViewModel, now: LocalDateTime, takeFocus: Boolean, 
             vm.refreshSources(maxAgeMs = 30_000)
         }
     }
-    LaunchedEffect(takeFocus) {
+    val route = vm.overlay as? Overlay.ControlCenter
+    val entryFocus = when {
+        route?.focusSupport == true -> supportFocus
+        route?.focusSettings == true -> settingsFocus
+        route?.returnFrom == CcPage.Inputs -> inputsFocus
+        route?.returnFrom == CcPage.Setup -> setupFocus
+        route?.returnFrom == CcPage.Update -> updateFocus
+        route?.returnFrom == CcPage.InputSettings && vm.bootTargetLabel() != null -> bootFocus
+        else -> first
+    }
+    LaunchedEffect(takeFocus, entryFocus) {
         if (!takeFocus) return@LaunchedEffect
         withFrameNanos { }
-        runCatching { first.requestFocus() }
+        runCatching { entryFocus.requestFocus() }
     }
 
-    var cleaning by remember { mutableStateOf(false) }
-    val cleanBackground: () -> Unit = {
-        if (!cleaning) scope.launch {
-            cleaning = true
-            try {
-                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-                fun available(): Long = ActivityManager.MemoryInfo().also(am::getMemoryInfo).availMem
-                val before = withContext(Dispatchers.IO) { available() }
-                val result = withContext(Dispatchers.IO) { app.orchard.tv.system.BackgroundCleaner.clean(context) }
-                val message = when (result.outcome) {
-                    app.orchard.tv.system.BackgroundCleaner.Outcome.Unsupported -> context.getString(R.string.home_clean_unsupported)
-                    app.orchard.tv.system.BackgroundCleaner.Outcome.Protected -> context.getString(R.string.home_clean_protected)
-                    app.orchard.tv.system.BackgroundCleaner.Outcome.Failed -> context.getString(R.string.home_clean_failed)
-                    app.orchard.tv.system.BackgroundCleaner.Outcome.Busy -> context.getString(R.string.home_clean_busy)
-                    app.orchard.tv.system.BackgroundCleaner.Outcome.Done -> if (result.requested == 0) context.getString(R.string.home_clean_none) else {
-                        delay(1200)
-                        val changeMb = withContext(Dispatchers.IO) { (available() - before) / (1024 * 1024) }
-                        val delta = if (changeMb >= 0) "+$changeMb" else "$changeMb"
-                        context.getString(if (result.limitedVisibility) R.string.home_clean_limited else R.string.home_clean_result, result.requested, delta)
-                    }
-                }
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-            } finally { cleaning = false }
-        }
-    }
     Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
         Spacer(Modifier.height(5.dp))
-        WallpaperFeatureCard(focusRequester = first) { vm.overlay = Overlay.WallpaperPicker() }
+        WallpaperFeatureCard(focusRequester = first) { if (!vm.noteHomeLocked()) vm.overlay = Overlay.WallpaperPicker() }
         Spacer(Modifier.height(5.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f)) {
-                ControlMenuRow(Glyph.Switches, stringResource(R.string.cc_halo_settings),
-                    onClick = { vm.overlay = Overlay.Wallpaper })
+                ControlMenuRow(Glyph.LayoutSettings, stringResource(R.string.cc_halo_settings),
+                    focusRequester = settingsFocus, onClick = { vm.overlay = Overlay.Wallpaper() })
             }
             Box(Modifier.weight(1f)) {
-                ControlMenuRow(Glyph.Shield, stringResource(R.string.cc_setup_title),
+                ControlMenuRow(Glyph.Shield, stringResource(R.string.cc_setup_title), focusRequester = setupFocus,
                     onClick = { vm.overlay = Overlay.ControlCenter(CcPage.Setup) }, trailing = "›")
             }
         }
         Spacer(Modifier.height(7.dp))
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.075f)).padding(vertical = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            RoundButton(Glyph.Input, stringResource(R.string.cc_inputs)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            QuickControl(Glyph.ControlInput, stringResource(R.string.cc_inputs), inputsFocus) {
                 vm.overlay = Overlay.ControlCenter(CcPage.Inputs)
             }
-            RoundButton(when (vm.network.kind) { NetKind.Ethernet -> Glyph.Ethernet; NetKind.Offline -> Glyph.Offline; else -> Glyph.Wifi }, stringResource(R.string.cc_network)) {
-                vm.whenUnlocked {
-                    val pages = SystemProbe.networkSettingsIntents(context, ethernet = vm.network.kind == NetKind.Ethernet)
-                    LaunchFallback.arm(pages.drop(1))
-                    onOpen(pages.first())
-                }
+            QuickControl(when (vm.network.kind) { NetKind.Other -> Glyph.Globe; NetKind.Ethernet -> Glyph.Ethernet; NetKind.Offline -> Glyph.Offline; else -> Glyph.Wifi }, stringResource(R.string.cc_network)) {
+                vm.openNetworkSettings(onOpen)
             }
-            RoundButton(Glyph.Gear, stringResource(R.string.cc_system_settings)) { vm.whenUnlocked { onOpen(SystemProbe.settingsIntent(context)) } }
-            RoundButton(Glyph.Trash, stringResource(R.string.home_clean_background), onClick = cleanBackground)
-            RoundButton(Glyph.Power, stringResource(R.string.halo_power)) { powerConfirmOpen = true }
+            QuickControl(Glyph.Gear, stringResource(R.string.cc_system_settings)) {
+                vm.verifyParentIfConfigured { onOpen(SystemProbe.settingsIntent(context)) }
+            }
+            QuickControl(Glyph.ControlClean, stringResource(R.string.home_clean_background), onClick = vm::cleanBackground)
+            QuickControl(Glyph.Power, stringResource(R.string.halo_power), powerFocus) { powerConfirmOpen = true }
         }
         Spacer(Modifier.height(6.dp))
         val colorLabel = when (AerialSettings.clockTextColor) {
             1 -> R.string.clock_dark_gray
             2 -> R.string.clock_black
+            DesktopText.AUTO -> R.string.clock_color_auto
             else -> R.string.clock_white
         }
         val performanceLabel = when (AerialSettings.effects) {
@@ -429,46 +413,38 @@ private fun MainPage(vm: HomeViewModel, now: LocalDateTime, takeFocus: Boolean, 
             }
             Spacer(Modifier.height(5.dp))
         }
+        FamilyShortcuts(vm::toggleRestricted, vm::shuffleWallpaper)
+        Spacer(Modifier.height(5.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f)) {
-                ControlMenuRow(Glyph.TextAppearance, stringResource(R.string.clock_text_color), onClick = { colorOpen = true }, trailing = stringResource(colorLabel))
+                ControlMenuRow(Glyph.TextAppearance, stringResource(R.string.clock_text_color), focusRequester = colorFocus, onClick = { if (!vm.noteHomeLocked()) colorOpen = true }, trailing = stringResource(colorLabel))
             }
             Box(Modifier.weight(1f)) {
-                ControlMenuRow(Glyph.Performance, stringResource(R.string.st_effects), onClick = { performanceOpen = true }, trailing = stringResource(performanceLabel))
+                ControlMenuRow(Glyph.Performance, stringResource(R.string.st_effects), focusRequester = performanceFocus, onClick = { performanceOpen = true }, trailing = stringResource(performanceLabel))
             }
         }
 
-        Spacer(Modifier.height(7.dp))
-        Spacer(Modifier.height(2.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1f)) { ControlMenuRow(Glyph.Kids, stringResource(R.string.halo_kids_mode), onClick = { vm.toggleRestricted(RestrictedKind.Kids) }) }
-            Box(Modifier.weight(1f)) { ControlMenuRow(Glyph.Elders, stringResource(R.string.halo_elders_mode), onClick = { vm.toggleRestricted(RestrictedKind.Elders) }) }
-        }
         Spacer(Modifier.height(5.dp))
         // What the TV opens when switched on: easy to forget, and puzzling when it happens.
         vm.bootTargetLabel()?.let { name ->
             ControlMenuRow(
                 Glyph.Power,
                 stringResource(R.string.cc_boot),
-                onClick = { vm.overlay = Overlay.ControlCenter(CcPage.InputSettings) },
+                focusRequester = bootFocus, onClick = { vm.overlay = Overlay.ControlCenter(CcPage.InputSettings, returnFrom = CcPage.Main) },
                 trailing = "$name ›",
             )
         }
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1f)) { ControlMenuRow(Glyph.Coffee, stringResource(R.string.donate_title), onClick = { donationOpen = true }) }
-            Box(Modifier.weight(1f)) { ControlMenuRow(Glyph.Info, stringResource(R.string.halo_notice_title), onClick = { noticeOpen = true }) }
-        }
-        Spacer(Modifier.height(5.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f)) {
-                val label = if (Updates.available == null) R.string.halo_update_manage else R.string.halo_update_new
-                ControlMenuRow(Glyph.Download, stringResource(label),
-                    onClick = { vm.overlay = Overlay.ControlCenter(CcPage.Update) }, trailing = "›")
+                UpdateShortcut(Updates.available != null, updateFocus) { vm.overlay = Overlay.ControlCenter(CcPage.Update) }
             }
-            Box(Modifier.weight(1f)) { app.orchard.tv.announcements.AnnouncementEntry(vm) }
+            Box(Modifier.weight(1f)) { ControlMenuRow(Glyph.Info, stringResource(R.string.halo_notice_title), focusRequester = noticeFocus, onClick = { noticeOpen = true }) }
         }
 
+        Spacer(Modifier.height(8.dp))
+        ControlMenuRow(Glyph.Coffee, stringResource(R.string.support_entry), trailing = "›",
+            focusRequester = supportFocus, onClick = { vm.overlay = Overlay.Support() })
         Spacer(Modifier.height(8.dp))
         val (dot, text) = when (vm.homeStatus) {
             HomeStatus.Default -> Palette.Green to stringResource(R.string.cc_home_default)
@@ -485,6 +461,24 @@ private fun MainPage(vm: HomeViewModel, now: LocalDateTime, takeFocus: Boolean, 
 }
 
 @Composable
+internal fun PowerConfirmation(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    ControlPopup(onDismiss = onDismiss) {
+        Column(Modifier.width(360.dp).consumeTaps().liquidGlass(20.dp, translucent = true).padding(20.dp)) {
+            BasicText(stringResource(R.string.halo_power), style = Type.Headline)
+            Spacer(Modifier.height(12.dp))
+            BasicText(stringResource(R.string.halo_power_warning), style = Type.Body)
+            Spacer(Modifier.height(14.dp))
+            ControlMenuRow(Glyph.Power, stringResource(R.string.halo_power_continue), onClick = {
+                onDismiss()
+                if (!HomeGuardService.showPowerMenu()) Toast.makeText(context, R.string.halo_power_unavailable, Toast.LENGTH_LONG).show()
+            })
+            ControlMenuRow(Glyph.ChevronLeft, stringResource(android.R.string.cancel), onClick = { onDismiss() })
+        }
+    }
+}
+
+@Composable
 private fun WallpaperFeatureCard(focusRequester: FocusRequester, onClick: () -> Unit) {
     Pressable(onClick = onClick, focusRequester = focusRequester, focusedScale = 1.015f, modifier = Modifier.fillMaxWidth()) { state ->
         val shape = RoundedCornerShape(14.dp)
@@ -493,12 +487,31 @@ private fun WallpaperFeatureCard(focusRequester: FocusRequester, onClick: () -> 
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (state.focused) 0.1f else 0.25f)))
             Row(Modifier.fillMaxSize().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlyphIcon(Glyph.Photo, Color.White, 20.dp)
+                GlyphIcon(Glyph.Photo, Color.White, 20.dp, fit = true)
                 BasicText(stringResource(R.string.home_wallpaper_screensaver), style = Type.Body.copy(color = Color.White), modifier = Modifier.weight(1f))
                 GlyphIcon(Glyph.ChevronRight, Color.White, 18.dp)
             }
             if (state.focused) Box(Modifier.fillMaxSize().border(2.dp, Color.White, shape))
         }
+    }
+}
+
+@Composable
+internal fun FamilyShortcuts(mode: (RestrictedKind) -> Unit, wallpaper: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) { ControlMenuRow(Glyph.Kids, stringResource(R.string.halo_kids_mode), { mode(RestrictedKind.Kids) }) }
+        Box(Modifier.weight(1f)) { ControlMenuRow(Glyph.Elders, stringResource(R.string.halo_elders_mode), { mode(RestrictedKind.Elders) }) }
+        Box(Modifier.weight(1f)) { ControlMenuRow(Glyph.Photo, stringResource(R.string.cc_shuffle_wallpaper), wallpaper) }
+    }
+}
+
+@Composable
+internal fun UpdateShortcut(available: Boolean, focusRequester: FocusRequester? = null, open: () -> Unit) {
+    Box {
+        ControlMenuRow(Glyph.Download, stringResource(if (available) R.string.halo_update_new else R.string.halo_update_manage),
+            onClick = open, focusRequester = focusRequester, trailing = "›")
+        if (available) Box(Modifier.align(Alignment.TopEnd).padding(top = 7.dp, end = 7.dp)
+            .size(6.dp).background(Palette.Orange, CircleShape))
     }
 }
 
@@ -514,7 +527,7 @@ private fun ControlMenuRow(
 ) {
     MenuRow(glyph, text, onClick, modifier = modifier.padding(vertical = 2.dp)
         .clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.075f)),
-        focusRequester = focusRequester, trailing = trailing, rowHeight = 40.dp)
+        focusRequester = focusRequester, trailing = trailing, rowHeight = 40.dp, iconSize = 20.dp)
 }
 
 @Composable
@@ -545,7 +558,8 @@ private fun DesktopColorDialog(onDismiss: () -> Unit) {
     ControlPopup(onDismiss) {
         Column(Modifier.width(300.dp).consumeTaps().liquidGlass(20.dp, translucent = true).padding(16.dp)) {
             BasicText(stringResource(R.string.clock_text_color), style = Type.Headline, modifier = Modifier.padding(14.dp))
-            listOf(R.string.clock_white, R.string.clock_dark_gray, R.string.clock_black).forEachIndexed { index, label ->
+            listOf(DesktopText.AUTO to R.string.clock_color_auto, 0 to R.string.clock_white,
+                    1 to R.string.clock_dark_gray, 2 to R.string.clock_black).forEach { (index, label) ->
                 MenuRow(if (index == AerialSettings.clockTextColor) Glyph.Check else Glyph.Info, stringResource(label), onClick = {
                     AerialSettings.chooseClockTextColor(index)
                     onDismiss()
@@ -559,7 +573,7 @@ private fun DesktopColorDialog(onDismiss: () -> Unit) {
 
 @Composable
 private fun ControlPopup(onDismiss: () -> Unit, content: @Composable () -> Unit) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    RemoteDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().dismissOnTap(onDismiss), contentAlignment = Alignment.Center) { content() }
     }
 }
@@ -568,8 +582,16 @@ private fun ControlPopup(onDismiss: () -> Unit, content: @Composable () -> Unit)
 @Composable
 private fun HaloNoticeDialog(onDismiss: () -> Unit) {
     val focus = remember { FocusRequester() }
+    val readerFocus = remember { FocusRequester() }
+    val revision = app.orchard.tv.announcements.announcementRevision()
+    val announcement = remember(revision) { app.orchard.tv.announcements.Announcements.available() }
+    var reading by remember { mutableStateOf(false) }
+    if (reading && announcement != null) {
+        app.orchard.tv.announcements.AnnouncementDialog(announcement) { reading = false }
+        return
+    }
     val ink = Palette.Label
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    RemoteDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Row(Modifier.fillMaxSize().liquidGlass(0.dp, translucent = true)) {
             Column(Modifier.fillMaxHeight().width(275.dp).background(Color(0x33101B2A)).padding(38.dp)) {
                 Image(painterResource(R.drawable.halo_tv_icon), null, Modifier.size(72.dp))
@@ -577,6 +599,11 @@ private fun HaloNoticeDialog(onDismiss: () -> Unit) {
                 BasicText("Halo TV", style = Type.LargeTitle.copy(color = Color.White))
                 Spacer(Modifier.height(16.dp))
                 BasicText(stringResource(R.string.halo_notice_title), style = Type.Body.copy(color = Color(0xFFBFD1E4)))
+                if (announcement != null) {
+                    Spacer(Modifier.height(24.dp))
+                    ControlMenuRow(Glyph.Info, stringResource(R.string.halo_ann_entry), focusRequester = readerFocus,
+                        onClick = { reading = true })
+                }
                 Spacer(Modifier.weight(1f))
                 BasicText(stringResource(R.string.cc_about_attribution), style = Type.Caption.copy(color = Color(0xFFA4BAD1)))
             }
@@ -617,7 +644,7 @@ private fun HaloNoticeDialog(onDismiss: () -> Unit) {
             }
         }
     }
-    LaunchedEffect(Unit) { withFrameNanos { }; runCatching { focus.requestFocus() } }
+    LaunchedEffect(Unit) { withFrameNanos { }; runCatching { (if (announcement == null) focus else readerFocus).requestFocus() } }
 }
 
 /**
@@ -643,7 +670,7 @@ private fun UpdatePage(vm: HomeViewModel, takeFocus: Boolean) {
     Column(Modifier.heightIn(max = 485.dp).verticalScroll(rememberScrollState()).padding(3.dp)) {
         MenuRow(
             Glyph.ChevronLeft, stringResource(R.string.halo_update_manage),
-            onClick = { vm.overlay = Overlay.ControlCenter(CcPage.Main) },
+            onClick = { (vm.overlay as? Overlay.ControlCenter)?.let { vm.overlay = it.back() } },
         )
         MenuRow(Glyph.Globe, stringResource(
             if (Updates.checkState == Updates.Check.Checking) R.string.halo_update_checking else R.string.halo_update_check
@@ -664,12 +691,18 @@ private fun UpdatePage(vm: HomeViewModel, takeFocus: Boolean) {
                     Updates.Install.Waiting -> stringResource(R.string.cc_update_waiting)
                     else -> stringResource(R.string.halo_update_online)
                 },
-                onClick = { Updates.install(context) },
+                onClick = {
+                    if (Updates.needsInstallPermission(context)) vm.verifyParentIfConfigured { Updates.install(context) }
+                    else Updates.install(context)
+                },
             )
         }
         if (canInstall && Updates.downloaded && state !is Updates.Install.Downloading && state != Updates.Install.Waiting) {
             MenuRow(Glyph.Download, stringResource(R.string.halo_update_compatible),
-                onClick = { Updates.installCompatible(context) })
+                onClick = {
+                    if (Updates.needsInstallPermission(context)) vm.verifyParentIfConfigured { Updates.installCompatible(context) }
+                    else Updates.installCompatible(context)
+                })
             BasicText(stringResource(R.string.halo_update_compatible_hint), style = Type.Caption,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
         }
@@ -696,7 +729,7 @@ private fun UpdatePage(vm: HomeViewModel, takeFocus: Boolean) {
         }
     }
     if (takeFocus && manualOpen) {
-        PhoneUpdateDialog(onDismiss = {
+        PhoneUpdateDialog(verifySystemAccess = { action -> vm.verifyParentIfConfigured(action = action) }, onDismiss = {
             manualOpen = false
             scope.launch {
                 withFrameNanos { }
@@ -722,7 +755,7 @@ private fun updateStatus(state: Updates.Install): Int? = when (state) {
 }
 
 @Composable
-private fun PhoneUpdateDialog(onDismiss: () -> Unit) {
+private fun PhoneUpdateDialog(verifySystemAccess: (() -> Unit) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val focus = remember { FocusRequester() }
     var address by remember { mutableStateOf<String?>(null) }
@@ -736,7 +769,7 @@ private fun PhoneUpdateDialog(onDismiss: () -> Unit) {
         qr = url?.let { withContext(Dispatchers.Default) { PhoneServer.qr(it).asImageBitmap() } }
         addressLoaded = true
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    RemoteDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().dismissOnTap(onDismiss).padding(18.dp), contentAlignment = Alignment.Center) {
             Column(
                 Modifier.width(560.dp).heightIn(max = 460.dp).consumeTaps().liquidGlass(24.dp, translucent = true)
@@ -782,8 +815,11 @@ private fun PhoneUpdateDialog(onDismiss: () -> Unit) {
                     BasicText(stringResource(R.string.halo_update_phone_tv_only), style = Type.Callout.copy(color = Palette.SecondaryLabel))
                     Spacer(Modifier.height(10.dp))
                     MenuRow(Glyph.Check, stringResource(R.string.halo_update_phone_install), focusRequester = focus, onClick = {
-                        PhoneUpdate.confirm(context, ready)
-                        if (PhoneUpdate.ready == null) onDismiss()
+                        val install = {
+                            PhoneUpdate.confirm(context, ready)
+                            if (PhoneUpdate.ready == null) onDismiss()
+                        }
+                        if (Updates.needsInstallPermission(context)) verifySystemAccess(install) else install()
                     })
                     updateStatus(Updates.install)?.let { BasicText(stringResource(it), style = Type.Caption) }
                     MenuRow(Glyph.Trash, stringResource(R.string.halo_update_discard), onClick = {
@@ -955,7 +991,7 @@ private fun SetupPage(vm: HomeViewModel, takeFocus: Boolean, onOpen: (android.co
         }
     }
     val openStep: (GuardActivation.Step) -> Unit = { step ->
-        vm.whenUnlocked {
+        vm.verifyParentIfConfigured {
             vm.guardSetupVisited = vm.guardSetupVisited + step
             val intent = runCatching { GuardActivation.intent(context, step) }.getOrNull()
             if (intent != null) onOpen(intent)
@@ -975,7 +1011,7 @@ private fun SetupPage(vm: HomeViewModel, takeFocus: Boolean, onOpen: (android.co
         qr = withContext(Dispatchers.Default) { PhoneServer.qr(url).asImageBitmap() }
     }
     Column(Modifier.heightIn(max = 470.dp).verticalScroll(rememberScrollState()).padding(3.dp)) {
-        MenuRow(Glyph.ChevronLeft, stringResource(R.string.cc_setup_title), focusRequester = first, onClick = { vm.overlay = Overlay.ControlCenter(CcPage.Main) })
+        MenuRow(Glyph.ChevronLeft, stringResource(R.string.cc_setup_title), focusRequester = first, onClick = { (vm.overlay as? Overlay.ControlCenter)?.let { vm.overlay = it.back() } })
         BasicText(stringResource(R.string.cc_setup_body), style = Type.Caption, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
         MenuRow(Glyph.Shield, stringResource(if (busy) R.string.halo_setup_working else R.string.halo_setup_activate), onClick = activate)
         BasicText(stringResource(R.string.halo_setup_scope), style = Type.Caption,
@@ -1021,11 +1057,11 @@ private fun SetupPage(vm: HomeViewModel, takeFocus: Boolean, onOpen: (android.co
         BasicText(stringResource(R.string.halo_guard_auto_recovery_hint), style = Type.Caption,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp))
         if (Build.VERSION.SDK_INT >= 33 && !health.running) MenuRow(Glyph.Info, stringResource(R.string.halo_guard_restricted), onClick = {
-            vm.whenUnlocked { onOpen(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            vm.verifyParentIfConfigured { onOpen(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 android.net.Uri.parse("package:${context.packageName}"))) }
         })
-        guard?.let { MenuRow(Glyph.Shield, stringResource(R.string.cc_setup_guard), onClick = { vm.whenUnlocked { onOpen(it) } }, trailing = stringResource(R.string.cc_setup_guard_where) + " ›") }
-        home?.let { MenuRow(Glyph.Check, stringResource(R.string.cc_setup_home), onClick = { vm.whenUnlocked { onOpen(it) } }, trailing = "›") }
+        guard?.let { MenuRow(Glyph.Shield, stringResource(R.string.cc_setup_guard), onClick = { vm.verifyParentIfConfigured { onOpen(it) } }, trailing = stringResource(R.string.cc_setup_guard_where) + " ›") }
+        home?.let { MenuRow(Glyph.Check, stringResource(R.string.cc_setup_home), onClick = { vm.verifyParentIfConfigured { onOpen(it) } }, trailing = "›") }
         MenuRow(Glyph.Moon, stringResource(R.string.cc_setup_revival),
             trailing = stringResource(when {
                 permissionStatus.listenerUnsupported -> R.string.halo_setup_unsupported
@@ -1063,26 +1099,28 @@ private fun SetupPage(vm: HomeViewModel, takeFocus: Boolean, onOpen: (android.co
 
 /** A round Control Center button: frosted at rest, white when focused. */
 @Composable
-private fun RoundButton(glyph: Glyph, label: String, focusRequester: FocusRequester? = null, onClick: () -> Unit) {
-    Pressable(onClick = onClick, focusRequester = focusRequester, focusedScale = 1.06f) { state ->
-        val bg by animateColorAsState(if (state.focused) Palette.Focus else Palette.Fill, tween(140, easing = Motion.EaseOut), label = "round-bg")
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(64.dp)) {
-            Box(Modifier.size(48.dp).clip(CircleShape).drawBehind { drawRect(bg) }, contentAlignment = Alignment.Center) {
-                GlyphIcon(glyph, if (state.focused) Palette.OnFocus else Palette.Label, 20.dp)
-            }
-            Spacer(Modifier.height(6.dp))
-            BasicText(
-                label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = Type.Caption.copy(color = if (state.focused) Palette.Label else Palette.SecondaryLabel, textAlign = TextAlign.Center),
-            )
+private fun QuickControl(glyph: Glyph, label: String, focusRequester: FocusRequester? = null, onClick: () -> Unit) {
+    Pressable(onClick = onClick, focusRequester = focusRequester, focusedScale = 1.025f) { state ->
+        val bg by animateColorAsState(if (state.focused) Palette.Focus else Palette.Fill,
+            tween(140, easing = Motion.EaseOut), label = "quick-control-bg")
+        val fg = if (state.focused) Palette.OnFocus else Palette.Label
+        Column(
+            Modifier.size(66.dp).clip(RoundedCornerShape(14.dp)).drawBehind { drawRect(bg) }
+                .padding(horizontal = 3.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            GlyphIcon(glyph, fg, 20.dp, fit = true)
+            Spacer(Modifier.height(8.dp))
+            BasicText(label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = Type.Caption.copy(color = fg, textAlign = TextAlign.Center))
         }
     }
 }
 
 /**
- * A Control Center slider: focus it, then Left and Right change the level, OK does [onClick].
- * Shared by volume and brightness so both feel identical. On a touch screen a tap does [onClick]
- * and a sideways drag steps the level, [steps] steps across the width of the row.
+ * A Control Center slider. When [requireConfirm] is set, OK toggles adjustment and Left/Right
+ * navigate normally until adjustment begins. A touch drag steps the level across the row.
  */
 @Composable
 private fun SliderRow(
@@ -1092,10 +1130,11 @@ private fun SliderRow(
     steps: Int,
     external: Boolean = false,
     onStep: (Int) -> Unit,
-    onClick: () -> Unit,
+    requireConfirm: Boolean = false,
     focusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
+    var adjusting by remember { mutableStateOf(false) }
     // Each step ticks, as focus does; a step past either end bumps instead. Read through state:
     // the drag handler below is made once and outlives this composition's values.
     val atLevel by rememberUpdatedState(level)
@@ -1106,11 +1145,12 @@ private fun SliderRow(
     }
     val stepCount by rememberUpdatedState(steps.coerceAtLeast(1))
     Pressable(
-        onClick = onClick,
+        onClick = { if (requireConfirm) adjusting = !adjusting },
         focusedScale = 1.03f,
         focusRequester = focusRequester,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused) adjusting = false },
         onKey = { e ->
+            if (requireConfirm && !adjusting) return@Pressable false
             val code = e.nativeKeyEvent.keyCode
             if (code != NativeKeyEvent.KEYCODE_DPAD_LEFT && code != NativeKeyEvent.KEYCODE_DPAD_RIGHT) return@Pressable false
             if (e.type == KeyEventType.KeyDown) step(if (code == NativeKeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1)
@@ -1135,11 +1175,13 @@ private fun SliderRow(
                         while (travelled <= -pitch) { step(-1); travelled += pitch }
                     }
                 }
-                .smoothBackground({ bg }, 14.dp).height(40.dp).padding(horizontal = 14.dp),
+                .smoothBackground({ bg }, 14.dp)
+                .then(if (adjusting && state.focused) Modifier.smoothBorder(2.dp, Color(0xFF517AE2), 14.dp) else Modifier)
+                .height(40.dp).padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            GlyphIcon(glyph, fg, 18.dp, level = level)
+            GlyphIcon(glyph, fg, 20.dp, level = level, fit = true)
             if (!external) Canvas(Modifier.weight(1f).height(6.dp)) {
                 val r = CornerRadius(size.height / 2)
                 drawRoundRect(fg.copy(alpha = 0.2f), cornerRadius = r)
@@ -1172,7 +1214,7 @@ private fun VolumeRow(vm: HomeViewModel, focusRequester: FocusRequester, modifie
         steps = volume.max,
         external = volume.external,
         onStep = vm::adjustVolume,
-        onClick = vm::toggleMute,
+        requireConfirm = true,
         focusRequester = focusRequester,
         modifier = modifier,
     )
@@ -1222,8 +1264,10 @@ private fun BrightnessRow(vm: HomeViewModel, focusRequester: FocusRequester, las
         ControlMenuRow(
             Glyph.Sun, stringResource(R.string.cc_brightness_in_settings),
             onClick = {
-                vm.overlay = Overlay.None
-                SystemProbe.openPictureSettings(context)
+                vm.verifyParentIfConfigured {
+                    vm.overlay = Overlay.None
+                    SystemProbe.openPictureSettings(context)
+                }
             },
             trailing = "›",
             modifier = modifier,
@@ -1249,7 +1293,6 @@ private fun BrightnessRow(vm: HomeViewModel, focusRequester: FocusRequester, las
                 else -> 20
             },
             onStep = vm::adjustBrightness,
-            onClick = {},
             focusRequester = focusRequester,
             modifier = modifier,
         )
@@ -1257,14 +1300,21 @@ private fun BrightnessRow(vm: HomeViewModel, focusRequester: FocusRequester, las
 }
 
 @Composable
-private fun InputsPage(vm: HomeViewModel, takeFocus: Boolean, onOpen: (android.content.Intent) -> Unit) {
+private fun InputsPage(
+    vm: HomeViewModel,
+    takeFocus: Boolean,
+    focusInputSettings: Boolean,
+    onOpen: (android.content.Intent) -> Unit,
+) {
     val context = LocalContext.current
     val first = remember { FocusRequester() }
     val back = remember { FocusRequester() }
-    LaunchedEffect(takeFocus) {
+    val settings = remember { FocusRequester() }
+    LaunchedEffect(takeFocus, focusInputSettings) {
         if (!takeFocus) return@LaunchedEffect
         withFrameNanos { }
-        if (!runCatching { first.requestFocus() }.getOrDefault(false)) back.requestFocus()
+        val target = if ((focusInputSettings || vm.shownSources.isEmpty()) && vm.sources.isNotEmpty()) settings else first
+        if (!runCatching { target.requestFocus() }.getOrDefault(false)) back.requestFocus()
         while (isActive) {
             vm.refreshSources()
             delay(if (vm.sources.any { it.kind != SourceKind.Usb }) 12_000L else 3_000L)
@@ -1272,7 +1322,7 @@ private fun InputsPage(vm: HomeViewModel, takeFocus: Boolean, onOpen: (android.c
     }
     Column(Modifier.heightIn(max = 470.dp).verticalScroll(rememberScrollState())) {
         MenuRow(Glyph.ChevronLeft, stringResource(R.string.cc_inputs), focusRequester = back,
-            onClick = { vm.overlay = Overlay.ControlCenter(CcPage.Main) })
+            onClick = { (vm.overlay as? Overlay.ControlCenter)?.let { vm.overlay = it.back() } })
         Spacer(Modifier.height(8.dp))
         val shown = vm.shownSources
         if (shown.isEmpty() && vm.sources.isNotEmpty()) {
@@ -1309,9 +1359,8 @@ private fun InputsPage(vm: HomeViewModel, takeFocus: Boolean, onOpen: (android.c
             Spacer(Modifier.height(10.dp))
             MenuRow(
                 Glyph.Gear, stringResource(R.string.cc_inputs_settings),
-                onClick = { vm.overlay = Overlay.ControlCenter(CcPage.InputSettings) },
-                // With every input taken out of the list, the way back in is the first row.
-                focusRequester = if (shown.isEmpty()) first else null,
+                onClick = { (vm.overlay as? Overlay.ControlCenter)?.let { vm.overlay = it.copy(page = CcPage.InputSettings, focusInputSettings = false) } },
+                focusRequester = settings,
             )
         }
     }
@@ -1331,7 +1380,7 @@ private fun InputSettingsPage(vm: HomeViewModel, takeFocus: Boolean) {
     }
     fun name(source: app.orchard.tv.system.TvSource) = source.deviceName?.let { "${source.label} · $it" } ?: source.label
     Column(Modifier.heightIn(max = 470.dp).verticalScroll(rememberScrollState())) {
-        MenuRow(Glyph.ChevronLeft, stringResource(R.string.cc_inputs_settings), onClick = { vm.overlay = Overlay.ControlCenter(CcPage.Inputs) })
+        MenuRow(Glyph.ChevronLeft, stringResource(R.string.cc_inputs_settings), onClick = { (vm.overlay as? Overlay.ControlCenter)?.let { vm.overlay = it.back() } })
 
         val shown = vm.shownSources
         // Which inputs the list has: firmwares list ports the TV does not have (issue #279).

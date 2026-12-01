@@ -1,7 +1,6 @@
 package app.orchard.tv.announcements
 
 import android.view.KeyEvent
-import android.widget.Toast
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,22 +20,16 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import app.orchard.tv.ui.components.RemoteDialog
 import androidx.compose.ui.window.DialogProperties
-import app.orchard.tv.CcPage
-import app.orchard.tv.HomeViewModel
-import app.orchard.tv.Overlay
 import app.orchard.tv.R
-import app.orchard.tv.settings.Restricted
 import app.orchard.tv.ui.components.liquidGlass
 import app.orchard.tv.ui.home.MenuRow
 import app.orchard.tv.ui.theme.Glyph
 import app.orchard.tv.ui.theme.Type
-import kotlinx.coroutines.delay
 
 /** A callback-driven snapshot; no polling or work while the notice UI is absent. */
 @Composable
@@ -51,45 +44,9 @@ internal fun announcementRevision(): Int {
 }
 
 @Composable
-fun AnnouncementEntry(vm: HomeViewModel) {
-    announcementRevision()
-    val context = LocalContext.current
-    // Keep navigation stable; only the badge follows actionable unread revisions.
-    val unread = Announcements.unread() != null
-    Box(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        MenuRow(Glyph.Info, stringResource(R.string.halo_feedback_entry),
-            modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.075f)),
-            trailing = "›", rowHeight = 40.dp, onClick = {
-                vm.whenUnlocked { vm.overlay = Overlay.Feedback }
-            })
-        if (unread) Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 7.dp)
-            .size(6.dp).clip(androidx.compose.foundation.shape.CircleShape)
-            .background(Color(0xFFFF453A)).testTag("announcement-unread-dot"))
-    }
-}
-
-@Composable
-fun AnnouncementHost(vm: HomeViewModel, windowFocused: Boolean) {
-    val revision = announcementRevision()
-    val overlay = vm.overlay
-    LaunchedEffect(revision, vm.loaded, vm.resumed, vm.screensaverVisible, overlay, Restricted.active, windowFocused) {
-        if (overlay is Overlay.Announcement) {
-            if (!vm.resumed || vm.screensaverVisible || Restricted.active || !Announcements.contains(overlay.notice)) vm.overlay = Overlay.None
-            return@LaunchedEffect
-        }
-        if (!vm.loaded || !vm.resumed || !windowFocused || vm.screensaverVisible || overlay != Overlay.None || Restricted.active || Announcements.popup() == null) return@LaunchedEffect
-        // Let the returning desktop and first video frame settle before a new window takes focus.
-        delay(1500)
-        if (vm.resumed && windowFocused && !vm.screensaverVisible && vm.overlay == Overlay.None && !Restricted.active) {
-            Announcements.popup()?.let { n -> Announcements.presented(n); vm.overlay = Overlay.Announcement(n) }
-        }
-    }
-    val shown = overlay as? Overlay.Announcement ?: return
-    if (!vm.resumed || vm.screensaverVisible || Restricted.active) return
-    val n = shown.notice
-    fun close() { vm.overlay = if (shown.fromControlCenter) Overlay.ControlCenter(CcPage.Main) else Overlay.None }
+internal fun AnnouncementDialog(n: RemoteAnnouncement, close: () -> Unit) {
     fun later() { Announcements.later(n); close() }
-    Dialog(onDismissRequest = ::later, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
+    RemoteDialog(onDismissRequest = ::later, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.26f)), contentAlignment = Alignment.Center) {
             key(n.key) {
                 AnnouncementReader(n, ::later, { Announcements.acknowledge(n); close() })

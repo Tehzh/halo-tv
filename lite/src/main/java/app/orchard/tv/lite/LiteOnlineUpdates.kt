@@ -48,7 +48,7 @@ internal object LiteOnlineUpdates {
         val prefs = context.getSharedPreferences("halo_lite_updates", Context.MODE_PRIVATE)
         val key = "${found.version}:${found.code ?: 0}"
         val now = System.currentTimeMillis()
-        if (prefs.getString("auto_attempt_key", null) == key && now - prefs.getLong("auto_attempt_time", 0) < 60 * 60_000L) return
+        if (prefs.getString("auto_attempt_key", null) == key && withinUpdateWindow(now, prefs.getLong("auto_attempt_time", 0), 60 * 60_000L)) return
         prefs.edit().putString("auto_attempt_key", key).putLong("auto_attempt_time", now).apply()
         download(context, installAfterDownload = false)
     }
@@ -69,7 +69,7 @@ internal object LiteOnlineUpdates {
             Release(saved.getString("version"), saved.optLong("code", 0L).takeIf { it > 0 },
                 (0 until urls.length()).map { urls.getString(it) }.filter(LiteReleasePolicy::trustedPackage),
                 saved.optString("notes").take(8000), saved.optString("sha").takeIf { it.matches(Regex("[a-f0-9]{64}")) })
-                .takeIf { it.urls.isNotEmpty() }
+                .takeIf { it.urls.isNotEmpty() && it.sha256 != null }
         }.getOrNull()
         if (release != null) state = if (available != null) State.Available else State.Current
         refreshUploaded(context)
@@ -84,12 +84,11 @@ internal object LiteOnlineUpdates {
         Announcements.check(force)
         if (state == State.Checking || state == State.Downloading) return
         val now = System.currentTimeMillis()
-        if (!force && (now - checkedAt < 3 * 60 * 60_000L || now - lastAttempt < 10 * 60_000L)) return
+        if (!force && (withinUpdateWindow(now, checkedAt, 3 * 60 * 60_000L) || withinUpdateWindow(now, lastAttempt, 10 * 60_000L))) return
         pendingGeneration++
         lastAttempt = now; state = State.Checking; changed()
         Thread({
             val result = runCatching { website() }.recoverCatching { github() }
-            val staged = result.getOrNull()?.let { LiteUpdate.readyFor(context.applicationContext, it.version, it.code) } ?: false
             main.post {
                 result.onSuccess { found ->
                     release = found; checkedAt = System.currentTimeMillis()
@@ -97,18 +96,22 @@ internal object LiteOnlineUpdates {
                         .put("urls", org.json.JSONArray(found.urls)).put("notes", found.notes).put("sha", found.sha256.orEmpty())
                     app!!.getSharedPreferences("halo_lite_updates", Context.MODE_PRIVATE).edit()
                         .putString("offer", saved.toString()).putLong("checked_at", checkedAt).apply()
-                    if (state != State.Downloading) {
-                        ready = staged
-                        state = if (staged) State.Ready else if (available != null) State.Available else State.Current
-                    }
-                }.onFailure { if (state != State.Downloading) state = State.Failed }
+                    ready = false
+                    state = if (available != null) State.Available else State.Current
+                }.onFailure { state = if (ready) State.Ready else State.Failed }
                 changed()
-                maybeAutoDownload()
+                // The phone may have published an APK while the feed request was in flight.
+                refreshUploaded(context)
             }
         }, "HaloLite-Check").start()
     }
 
     fun refreshUploaded(context: Context) {
+        if (Looper.myLooper() != main.looper) {
+            main.post { refreshUploaded(context) }
+            return
+        }
+        if (state == State.Checking || state == State.Downloading) return
         val request = ++pendingGeneration
         val offer = release
         val found = available
@@ -120,7 +123,13 @@ internal object LiteOnlineUpdates {
                 if (request == pendingGeneration && release == offer && state != State.Downloading && state != State.Checking) {
                     ready = pending
                     if (pending) state = State.Ready
-                    changed(); if (!pending) maybeAutoDownload()
+                    else if (state == State.Ready) state = when {
+                        found != null -> State.Available
+                        offer != null -> State.Current
+                        else -> State.Idle
+                    }
+                    changed()
+                    if (!pending) maybeAutoDownload()
                 }
             }
         }, "HaloLite-Pending").start()
@@ -136,7 +145,7 @@ internal object LiteOnlineUpdates {
             var reason = "download_failed"
             for (url in found.urls.distinct()) {
                 for (attempt in 0..2) {
-                    reason = LiteUpdate.receiveOnline(context.applicationContext, url, found.sha256, found.code) { value ->
+                    reason = LiteUpdate.receiveOnline(context.applicationContext, url, found.sha256, found.version, found.code) { value ->
                         main.post { if (percent != value) { percent = value; changed() } }
                     }
                     if (reason !in listOf("download_failed", "transfer_failed")) break
@@ -150,7 +159,12 @@ internal object LiteOnlineUpdates {
                     if (installAfterDownload && homeInFront && !Kids.active) {
                         if (!LiteUpdate.install(context.applicationContext)) failure = "installer"
                     } else { promptPending = true; promptDownloaded() }
-                } else { failure = reason; state = State.DownloadFailed }
+                } else {
+                    failure = reason
+                    state = State.DownloadFailed
+                    // A concurrent phone upload can win the pending slot while this download fails.
+                    refreshUploaded(context)
+                }
                 changed()
             }
         }, "HaloLite-Download").start()
@@ -177,7 +191,7 @@ internal object LiteOnlineUpdates {
             LiteReleasePolicy.liteName(it.optString("name")) && LiteReleasePolicy.trustedPackage(it.optString("browser_download_url"))
         } ?: error("no Lite package")
         return Release(version, null, listOf(LiteReleasePolicy.WEBSITE + "/updates/HaloTV-$version-lite.apk", file.getString("browser_download_url")), json.optString("body").take(8000),
-            file.optString("digest").removePrefix("sha256:").takeIf { it.matches(Regex("[a-f0-9]{64}")) })
+            file.optString("digest").removePrefix("sha256:").takeIf { it.matches(Regex("[a-f0-9]{64}")) } ?: error("missing SHA-256"))
     }
 
     private fun read(url: String): String {

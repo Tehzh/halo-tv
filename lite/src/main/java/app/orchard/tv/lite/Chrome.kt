@@ -3,7 +3,6 @@ package app.orchard.tv.lite
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.RectF
 import android.os.Build
 import android.text.format.DateFormat
 import android.view.View
@@ -42,56 +41,34 @@ fun dateText(millis: Long = System.currentTimeMillis()): String {
 /** The weather beside the clock, once known: its glyph, the temperature, and the rest dimmed. */
 class WeatherLine(val glyph: Glyph, val celsius: Int, val place: String?, val detail: String)
 
-/**
- * The full app's StatusPill: top right, the network and Control Center's glyph, and the time once
- * Home has gone down into the grid. Up from the top row lands here; it opens Control Center.
- */
-class StatusPill(context: Context) : View(context) {
+/** A compact desktop button. HomeView coordinates D-pad selection for the entire bar. */
+class StatusPill @JvmOverloads constructor(context: Context, private var glyph: Glyph = Glyph.Gear) : View(context) {
     override fun hasOverlappingRendering() = false
-    var selectedSegment = 2
-        set(v) { field = v.coerceIn(0, 2); invalidate() }
     var focusedLook = false
-        set(v) {
-            if (field == v) return
-            field = v
-            invalidate()
-            val s = 1f
-            if (isHardwareAccelerated) animate().scaleX(s).scaleY(s).setDuration(160).start() else { scaleX = s; scaleY = s }
-        }
-    var showTime = false
-        set(v) { if (field != v) { field = v; requestLayout(); invalidate() } }
-    /** The network: Glyph.Wifi (with [level]), Glyph.Ethernet or Glyph.Offline. */
-    var network = Glyph.Wifi
         set(v) { if (field != v) { field = v; invalidate() } }
-    var level = 1f
-        set(v) { if (field != v) { field = v; invalidate() } }
-    /** A VPN is up: the full app's VpnBadge after the network glyph (issue #809). */
-    var vpn = false
-        set(v) { if (field != v) { field = v; requestLayout(); invalidate() } }
 
-    private val text = Ui.text(15f, 600)
+    private var level = 1f
+    fun updateNetwork(status: NetStatus) {
+        glyph = status.glyph
+        level = status.level
+        invalidate()
+    }
     private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rect = RectF()
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val g = Ui.pxi(18f)
-    private val badge = VpnBadge(context, 10f)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(Ui.pxi(40f), Ui.pxi(40f))
     }
 
     override fun onDraw(canvas: Canvas) {
-        val diameter = Ui.px(34f)
         if (focusedLook) {
             bg.color = Ui.FOCUS
-            rect.set((width - diameter) / 2f, (height - diameter) / 2f, (width + diameter) / 2f, (height + diameter) / 2f)
-            canvas.drawRoundRect(rect, diameter / 2f, diameter / 2f, bg)
+            canvas.drawCircle(width / 2f, height / 2f, Ui.px(17f), bg)
         }
-        val glyph = Ui.pxi(19f)
-        canvas.drawBitmap(Glyphs.image(Glyph.Gear, glyph, if (focusedLook) Ui.ON_FOCUS else Ui.WHITE),
-            (width - glyph) / 2f, (height - glyph) / 2f, bitmapPaint)
+        val size = Ui.pxi(19f)
+        canvas.drawBitmap(Glyphs.image(glyph, size, if (focusedLook) Ui.ON_FOCUS else Ui.WHITE, level),
+            (width - size) / 2f, (height - size) / 2f, bitmapPaint)
     }
-
 }
 
 /** The full app's VpnBadge: "VPN" in a thin rounded frame, [size] its text size. */

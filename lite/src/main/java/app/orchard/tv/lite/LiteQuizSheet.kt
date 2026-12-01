@@ -3,6 +3,9 @@ package app.orchard.tv.lite
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.drawable.GradientDrawable
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -98,7 +101,8 @@ internal class LiteQuizSheet(
             question.choices.indices.chunked(2).forEach { indices ->
                 val line = LinearLayout(context)
                 val buttons = indices.map { n ->
-                    QuizButton(context, "${'A' + n}   ${question.choices[n]}", colors[n], ink) { n in chosen }.apply {
+                    QuizButton(context, "${'A' + n}   ${question.choices[n]}", colors[n], ink, wrapAnswer = true) { n in chosen }.apply {
+                        contentDescription = question.choices[n]
                         action = {
                             if (question.answers.size == 1) { chosen.clear(); chosen += n }
                             else if (!chosen.remove(n)) chosen += n
@@ -160,12 +164,39 @@ internal class LiteQuizSheet(
 
 private class QuizButton(
     context: Context, text: String, private val color: Int, private val ink: Int,
-    private val selected: () -> Boolean,
+    private val wrapAnswer: Boolean = false, private val selected: () -> Boolean,
 ) : Control(context) {
     override val focusScale = 1f
     var text: String = text
         set(value) { field = value; invalidate() }
     private val label = android.text.TextPaint(Ui.text(18f, 700, ink))
+    private var wrapped: StaticLayout? = null
+    private var wrapHeight = -1
+
+    // A parent can enter an 18-character answer. Build the two-line layout only when the label
+    // would otherwise be cut off, and reuse it across focus redraws on older TVs.
+    @Suppress("DEPRECATION")
+    private fun drawWrapped(canvas: Canvas, display: String, available: Int) {
+        var layout = wrapped
+        if (layout == null || layout.text != display || layout.width != available || wrapHeight != height) {
+            val paint = TextPaint(label)
+            var size = 18
+            do {
+                paint.textSize = Ui.px(size.toFloat())
+                layout = StaticLayout(display, paint, available, Layout.Alignment.ALIGN_CENTER, 1f, 0f, false)
+                size--
+            } while (size >= 12 && (layout.lineCount > 2 || layout.height > height - Ui.pxi(3f)))
+            wrapped = layout
+            wrapHeight = height
+        }
+        val textLayout = layout ?: return
+        textLayout.paint.color = label.color
+        val previous = canvas.save()
+        canvas.translate((width - available) / 2f, (height - textLayout.height) / 2f)
+        textLayout.draw(canvas)
+        canvas.restoreToCount(previous)
+    }
+
     override fun onDraw(canvas: Canvas) {
         val radius = Ui.px(14f)
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
@@ -181,7 +212,12 @@ private class QuizButton(
         }
         label.color = if (focusedLook) 0xFF30234F.toInt() else ink
         val display = if (selected()) "✓" + text.drop(1) else text
-        val fitted = android.text.TextUtils.ellipsize(display, label, width - Ui.px(14f), android.text.TextUtils.TruncateAt.END).toString()
+        val available = (width - Ui.pxi(14f)).coerceAtLeast(1)
+        if (wrapAnswer && label.measureText(display) > available) {
+            drawWrapped(canvas, display, available)
+            return
+        }
+        val fitted = android.text.TextUtils.ellipsize(display, label, available.toFloat(), android.text.TextUtils.TruncateAt.END).toString()
         canvas.drawText(fitted, (width - label.measureText(fitted)) / 2f, baseline(label, height / 2f), label)
     }
 }

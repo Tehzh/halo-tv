@@ -23,14 +23,22 @@ fun <T> Dissolve(
     easing: Easing,
     modifier: Modifier = Modifier,
     label: String = "dissolve",
+    variableDuration: Boolean = false,
     content: @Composable (T) -> Unit,
 ) {
+    if (durationMs == 0 && !variableDuration) {
+        androidx.compose.foundation.layout.Box(modifier) { content(targetState) }
+        return
+    }
     AnimatedContent(
         targetState = targetState,
         modifier = modifier,
         transitionSpec = {
-            (fadeIn(tween(durationMs, easing = easing)) togetherWith ExitTransition.KeepUntilTransitionsFinished)
-                .using(null)
+            if (durationMs == 0) {
+                (androidx.compose.animation.EnterTransition.None togetherWith ExitTransition.None).using(null)
+            } else {
+                (fadeIn(tween(durationMs, easing = easing)) togetherWith ExitTransition.KeepUntilTransitionsFinished).using(null)
+            }
         },
         label = label,
     ) { content(it) }

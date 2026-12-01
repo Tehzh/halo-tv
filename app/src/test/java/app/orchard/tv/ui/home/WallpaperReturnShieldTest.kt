@@ -155,4 +155,38 @@ class WallpaperReturnShieldTest {
         controller.pause().stop().destroy()
     }
 
+    @Test fun returnReadsPosterUpdatedWhileHomeWasHidden() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        fun poster(blue: Int): Bitmap =
+            Bitmap.createBitmap(90, 90, Bitmap.Config.ARGB_8888).apply {
+                for (y in 0..89) for (x in 0..89) {
+                    setPixel(x, y, android.graphics.Color.rgb(x * 2, y * 2, blue))
+                }
+            }
+        val before = poster(65)
+        val caughtUp = poster(105)
+        var current = before
+        val shield = WallpaperReturnShield(
+            controller.get(), View(controller.get()), keepPosterUntilFirstFrame = true,
+            currentPoster = { current },
+        )
+        controller.get().setContentView(shield)
+        controller.visible()
+        shield.dispatchWindowVisibilityChanged(View.VISIBLE)
+        assertSame(before, ReflectionHelpers.getField<Bitmap>(shield, "frame"))
+
+        shield.dispatchWindowVisibilityChanged(View.GONE)
+        current = caughtUp
+        shield.dispatchWindowVisibilityChanged(View.VISIBLE)
+        assertSame(caughtUp, ReflectionHelpers.getField<Bitmap>(shield, "frame"))
+
+        shield.renderedFrame()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        assertNull((shield.getChildAt(1) as ImageView).drawable)
+        shield.cover()
+        assertSame(caughtUp, ReflectionHelpers.getField<Bitmap>(shield, "frame"))
+        assertFalse(caughtUp.isRecycled)
+        controller.pause().stop().destroy()
+    }
+
 }

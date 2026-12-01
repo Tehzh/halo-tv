@@ -57,6 +57,19 @@ object IconLibrary {
         val fileName: String get() = path.substringAfterLast('/')
     }
 
+    private val offlineTiles = mapOf(
+        "com.cibn.tv" to "youku",
+        "com.gitvdemo.video" to "qiyiguo",
+        "com.hunantv.license" to "mango",
+        "com.hunantv.market" to "mango",
+        "com.ktcp.video" to "tencent",
+        "com.netease.cloudmusic.tv" to "netease",
+        "com.starcor.mango" to "mango",
+        "com.tcl.qiyiguo" to "qiyiguo",
+        "com.tencent.qqmusictv" to "qqmusic",
+        "com.xiaodianshi.tv.yst" to "bilibili",
+    )
+    private lateinit var assets: android.content.res.AssetManager
     private lateinit var dir: File
     private lateinit var prefs: SharedPreferences
 
@@ -71,10 +84,19 @@ object IconLibrary {
     /** Pictures that failed to download (by file name), and when: not tried on every reload. */
     private val failedAt = HashMap<String, Long>()
 
-    fun init(context: Context) {
+    @Synchronized fun init(context: Context) {
         if (::dir.isInitialized) return
-        dir = File(context.filesDir, "library").apply { mkdirs() }
+        assets = context.applicationContext.assets
+        catalogLoaded = false
+        dir = File(context.filesDir, "library")
         prefs = context.applicationContext.getSharedPreferences("icon_library", Context.MODE_PRIVATE)
+    }
+
+    @Volatile private var catalogLoaded = false
+
+    @Synchronized fun loadCachedCatalog() {
+        if (catalogLoaded || !::dir.isInitialized) return
+        dir.mkdirs()
         val text = runCatching { File(dir, "index.json").takeIf { it.isFile }?.readText() }.getOrNull()
         val saved = read(text)
         if (saved != null) {
@@ -83,12 +105,16 @@ object IconLibrary {
             // An interrupted/unreadable cache must neither stop Home nor defer its repair for 12 h.
             prefs.edit { remove("checked_at"); remove("checked_by") }
         }
+        catalogLoaded = true
     }
 
     private fun here(c: Choice): File? = File(dir, c.fileName).takeIf { it.exists() }
 
     /** Every app the library has pictures of, for the phone page's whole-library picker. */
-    fun catalog(): Map<String, List<Choice>> = index
+    fun catalog(): Map<String, List<Choice>> {
+        loadCachedCatalog()
+        return index
+    }
 
     /** The site's address of the pictures, which the phone page shows the whole library from. */
     const val PICTURES = BASE
@@ -96,13 +122,14 @@ object IconLibrary {
     /** Another app's picture given to [pkg] on the phone page, as the index names it: (its app, it). */
     fun borrowed(pkg: String): Pair<String, Choice>? {
         if (!::prefs.isInitialized) return null
+        loadCachedCatalog()
         val (from, id) = prefs.getString("borrow:$pkg", null)?.split('/', limit = 2)?.takeIf { it.size == 2 } ?: return null
         return index[from]?.firstOrNull { it.id == id }?.let { from to it }
     }
 
     /** The pictures of [pkg] that are on this TV, the default first. */
     fun choices(pkg: String): List<Choice> =
-        if (::dir.isInitialized) index[pkg].orEmpty().filter { here(it) != null } else emptyList()
+        if (::dir.isInitialized) catalog()[pkg].orEmpty().filter { here(it) != null } else emptyList()
 
     /** The picture [pkg]'s tile uses from the library: the phone page's pick, else the default. */
     fun chosen(pkg: String): Choice? {
@@ -113,7 +140,7 @@ object IconLibrary {
     }
 
     /** The library has a picture of [pkg] on this TV (whether or not its tile uses it). */
-    fun has(pkg: String, label: String? = null): Boolean = chosen(pkg) != null
+    fun has(pkg: String, label: String? = null): Boolean = pkg in offlineTiles || chosen(pkg) != null
 
     /** The library's picture of [pkg] as stored, for the phone page: [id]'s, or the chosen one. */
     fun file(pkg: String, id: String? = null, from: String? = null): File? {
@@ -147,7 +174,7 @@ object IconLibrary {
     fun choose(pkg: String, pick: Pick?, choice: String? = null, from: String? = null) {
         val library = prefs.getStringSet("use_library", emptySet())!! - pkg
         val own = prefs.getStringSet("use_own", emptySet())!! - pkg
-        val default = index[pkg]?.firstOrNull()?.id
+        val default = catalog()[pkg]?.firstOrNull()?.id
         prefs.edit {
             putStringSet("use_library", if (pick == Pick.Library) library + pkg else library)
             putStringSet("use_own", if (pick == Pick.Own) own + pkg else own)
@@ -166,7 +193,7 @@ object IconLibrary {
      * Changes when the tile's picture or the pick does (a firmware app drawn as Aerial's own tile
      * takes the same picture only once picked). Part of the tile cache's key.
      */
-    fun stamp(pkg: String, label: String? = null): Long = (usable(pkg)?.let { it.lastModified() + it.name.hashCode() } ?: 0L) +
+    fun stamp(pkg: String, label: String? = null): Long = (usable(pkg)?.let { it.lastModified() + it.name.hashCode() } ?: if (uses(pkg) && pkg in offlineTiles) app.orchard.tv.BuildConfig.VERSION_CODE.toLong() else 0L) +
         when (pick(pkg)) { Pick.Own -> 1L; Pick.Library -> 2L; null -> 0L }
 
     private fun usable(pkg: String): File? = file(pkg)?.takeIf { uses(pkg) }
@@ -187,13 +214,30 @@ object IconLibrary {
     /** The app's picture, or null. Off the main thread. */
     fun load(pkg: String, label: String? = null): Bitmap? {
         if (!uses(pkg)) return null
-        return file(pkg)?.let { BitmapFactory.decodeFile(it.path) }
+        file(pkg)?.let { decodeTileFile(it)?.let { bitmap -> return bitmap } }
+        val directory = when {
+            TileArtFactory.W <= 320 -> "offline-tiles-320"
+            TileArtFactory.W <= 352 -> "offline-tiles-352"
+            else -> "offline-tiles"
+        }
+        return offlineStream(pkg, directory)?.use { BitmapFactory.decodeStream(it) }
     }
 
-    /** Icon bytes for the phone page, whether supplied by this APK or fetched later. */
+    private fun offlineStream(pkg: String, directory: String = "offline-tiles"): java.io.InputStream? {
+        val name = offlineTiles[pkg] ?: return null
+        if (!::assets.isInitialized) return null
+        return runCatching { assets.open("$directory/$name.webp") }.getOrNull()
+    }
+
     fun pictureBytes(pkg: String, label: String? = null): Pair<String, ByteArray>? {
-        val f = file(pkg) ?: return null
-        return runCatching { f.inputStream().use { (if (f.name.endsWith(".png")) "image/png" else "image/jpeg") to it.readBytes() } }.getOrNull()
+        file(pkg)?.let { f ->
+            try {
+                return (if (f.name.endsWith(".png")) "image/png" else "image/jpeg") to f.readBytes()
+            } catch (_: java.io.IOException) {
+                // A catalog refresh can remove the selected file after the existence check.
+            }
+        }
+        return offlineStream(pkg)?.use { "image/webp" to it.readBytes() }
     }
 
     /** Called on the main thread when a pick changed or [refresh] brought something new. */
@@ -209,6 +253,7 @@ object IconLibrary {
      */
     suspend fun refresh(installed: Set<String>): Boolean = withContext(Dispatchers.IO) {
         if (!::dir.isInitialized) return@withContext false
+        loadCachedCatalog()
         if (!refreshing.tryLock()) return@withContext false
         try {
             val now = System.currentTimeMillis()

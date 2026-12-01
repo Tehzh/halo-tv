@@ -2,16 +2,24 @@
 (() => {
 'use strict';
 const labels = {
+ remote:['遥控与声音','Remote & sound'], island:['桌面灵动岛','Desktop island'],
+ dockCount:['Dock 应用数量','Apps in the Dock'], dockShape:['图标和 Dock 形状','Icon and Dock shape'], rounded:['大圆角','Large corners'], compact:['小圆角','Small corners'],
+ shortcutSlots:['桌面快捷栏（按选择顺序，最多 3 个）','Home shortcuts (in selection order, up to 3)'],
+ islandEnabled:['开启桌面灵动岛','Enable desktop island'], islandMusic:['后台播放的音乐','Background music'],
+ islandTransfers:['手机素材传输','Phone transfers'], islandUpdates:['软件更新','Software updates'],
+ islandPosition:['灵动岛位置','Island position'], islandPackages:['音乐来源 App（可多选）','Music apps (multiple selection)'],
+ stage:['年龄或年级','Age or grade'], subject:['题目类型','Question type'], pick:['请选择','Select'],
+ capacityHint:['显示剩余运存、存储和 HaloTV 上次在后台时的内存占用。','Shows free RAM, free storage and HaloTV’s last background memory reading.'],
  dashboard:['管理首页','Overview'], apps:['应用管理','Apps'], desktop:['桌面外观','Appearance'], clock:['时钟天气','Clock & weather'], wallpapers:['壁纸屏保','Wallpaper & saver'], family:['儿童长辈','Family modes'], performance:['性能维护','Performance'], about:['关于','About'],
  intro:['把大屏，调成你喜欢的样子。','Make the big screen yours.'], local:['本地连接 · 设置直接同步到电视','Local connection · Changes sync to your TV'],
  introSub:['管理桌面、上传照片与视频，更换图标。手机与电视需在同一网络，无需注册账号。','Arrange apps, upload photos and videos, and personalize your TV. Stay on the same network; no account required.'],
- appHint:['整理顺序、替换图标与名称','Reorder apps, change icons and names'], layout:['桌面布局','Home layout'], single:['单排','Single row'], double:['双排','Two rows'], columns:['每排应用','Apps per row'], peek:['露出第二排','Peek at next row'], names:['显示全部应用名称','Show all app names'], plate:['Dock 底板','Dock background'], frosted:['磨砂玻璃','Frosted glass'], liquid:['液态玻璃','Liquid glass'], none:['不显示','None'], focus:['焦点样式','Focus style'], contrast:['高对比度','High contrast'], standard:['标准','Standard'], slide:['液态玻璃滑动','Liquid glass slide'], color:['桌面文字颜色','Desktop text color'], white:['白色','White'], gray:['深灰','Dark gray'], black:['黑色','Black'], iconPosition:['设置图标位置','Settings icon position'], left:['左边','Left'], right:['右边','Right'], leftCorner:['左上角','Top left','Вверху слева','Угорі ліворуч','Жоғарғы сол жақ'], corner:['右上角','Top right'], visibility:['设置图标显示','Settings icon visibility'], always:['常驻','Always visible'], fade:['淡出','Fade out'], hidden:['隐藏','Hidden'],
+ appHint:['整理顺序、替换图标与名称','Reorder apps, change icons and names'], layout:['桌面布局','Home layout'], single:['单排','Single row'], double:['双排','Two rows'], columns:['每排应用','Apps per row'], peek:['露出第二排','Peek at next row'], names:['显示全部应用名称','Show all app names'], plate:['Dock 底板','Dock background'], frosted:['磨砂效果','Frosted glass'], liquid:['通透效果','Liquid glass'], none:['不显示','None'], focus:['焦点样式','Focus style'], contrast:['高对比度','High contrast'], standard:['标准','Standard'], slide:['无边框玻璃','Borderless glass','Стекло без рамки','Скло без рамки','Жиексіз әйнек'], color:['桌面文字颜色','Desktop text color'], white:['白色','White'], gray:['深灰','Dark gray'], black:['黑色','Black'], iconPosition:['设置图标位置','Settings icon position'], left:['左边','Left'], right:['右边','Right'], leftCorner:['左上角','Top left','Вверху слева','Угорі ліворуч','Жоғарғы сол жақ'], corner:['右上角','Top right'], visibility:['设置图标显示','Settings icon visibility'], always:['常驻','Always visible'], fade:['淡出','Fade out'], hidden:['隐藏','Hidden'],
  clockPosition:['时钟栏位置','Clock bar position'], center:['居中','Center'], statusbar:['放入状态栏','Status bar'], clockSize:['时钟栏大小','Clock bar size'], normal:['默认','Default'], large:['大','Large'], bold:['加大加粗','Extra large & bold'], format:['桌面时间制','Home time format'], h24:['24 小时','24-hour'], h12:['12 小时','12-hour'], lunar:['农历日期','Lunar date'], capacity:['运存与存储信息','Memory & storage info'],
  saver:['屏保设置','Screensaver settings'], saverStart:['无操作后开始','Start after inactivity'], never:['从不','Never'], min:['分钟','minutes'], flipFormat:['翻页时钟时间制','Flip clock time format'], seconds:['翻页时钟显示秒钟','Show flip clock seconds'], backSaver:['返回键开始屏保','Back key starts screensaver'], mute:['动态壁纸静音','Mute video wallpaper'], fit:['视频完整显示（关闭则填满）','Fit video (off: fill screen)'], motion:['桌面视频持续播放','Keep home video playing'], saverClock:['视频 / 照片屏保显示时钟','Show clock over photo/video saver'], quality:['在线视频画质','Online video quality'], auto:['自动','Auto'],
- effects:['性能模式','Performance mode'], smooth:['流畅优先','Smoothness'], balanced:['均衡','Balanced'], visual:['效果优先','Visual quality'], sound:['按键声音','Navigation sounds'], tv:['电视','System'], halo:['Halo TV','Halo TV'], soft:['柔和','Soft'], crystal:['清脆','Crystal'], off:['关闭','Off'], idleClean:['空闲时自动清理后台','Clean background apps when idle'], diagnostics:['诊断与反馈','Diagnostics & feedback'],
+ effects:['性能模式','Performance mode'], smooth:['流畅优先','Smoothness'], balanced:['均衡','Balanced'], visual:['效果优先','Visual quality'], sound:['按键声音','Navigation sounds'], tv:['原声','System','Системный','Системний','Жүйелік'], halo:['清脆','Crisp','Чёткий','Чіткий','Анық'], soft:['柔和','Soft','Мягкий','М’який','Жұмсақ'], wood:['木音','Wood tap','Деревянный стук','Дерев’яний стукіт','Ағаш үні'], pop:['轻弹','Soft pop','Лёгкий щелчок','Легке клацання','Жеңіл шерту'], bell:['铃音','Chime','Колокольчик','Дзвінок','Қоңырау'], off:['关闭','Off'], idleClean:['空闲时自动清理后台','Clean background apps when idle'], diagnostics:['诊断与反馈','Diagnostics & feedback'],
  saved:['已同步到电视','Saved on TV'], failed:['未能保存，请检查连接或家长密码','Could not save. Check your connection or parental PIN.'], loading:['正在加载…','Loading…'], retry:['加载失败，点击重试','Could not load. Try again.'], connected:['电视已连接','TV connected'], offline:['连接中断，正在重试','Disconnected; retrying'],
  authorize:['验证家长密码','Verify parental PIN'], needPin:['请先在电视端设置家长密码，再通过此处验证。密码仅用于当前网页会话，不会保存到浏览器。','Set a parental PIN on TV first. It is held only in this page session, never in browser storage.'], pinPrompt:['请输入家长密码（方向密码使用 U / D / L / R）','Enter parental PIN (direction PIN: U / D / L / R)'],
- kids:['儿童模式','Kids mode'], elders:['长辈模式','Elders mode'], weekdays:['工作日每天（分钟，0 为不限）','Weekday daily limit (minutes; 0: unlimited)'], weekends:['周末每天（分钟，0 为不限）','Weekend daily limit (minutes; 0: unlimited)'], end:['最晚观看时间（空白为不限）','Latest viewing time (empty: unlimited)'], every:['每观看多久答题（分钟，0 为关闭）','Quiz after watching (minutes; 0: off)'], reward:['每次答题最多奖励（分钟）','Maximum quiz reward (minutes)'], reminder:['休息提示间隔（分钟，0 为关闭）','Rest reminder interval (minutes; 0: off)'], allowed:['仅显示勾选的应用','Show only selected apps'], familyNote:['两个模式的应用名单分别保存。长辈模式不限制时长、不答题；退出后不会因屏保或待机自动重新进入。退出需验证家长密码。','Each mode keeps its own app list. Elders mode has no limits or quizzes. Leaving a mode requires a PIN; sleep never re-enters it.'], saveRules:['保存此模式设置','Save mode settings'], enter:['进入此模式','Enter mode'], leave:['退出当前模式','Leave current mode'], active:['正在使用','Active'], inactive:['未启用','Inactive'],
+ kids:['儿童模式','Kids mode'], elders:['长辈模式','Elders mode'], weekdays:['工作日每天（分钟，0 为不限）','Weekday daily limit (minutes; 0: unlimited)'], weekends:['周末每天（分钟，0 为不限）','Weekend daily limit (minutes; 0: unlimited)'], end:['最晚观看时间（空白为不限）','Latest viewing time (empty: unlimited)'], every:['每观看多久答题（分钟，0 为关闭）','Quiz after watching (minutes; 0: off)'], reward:['每次答题最多奖励（分钟）','Maximum quiz reward (minutes)'], reminder:['休息提示间隔（分钟，0 为关闭）','Rest reminder interval (minutes; 0: off)'], allowed:['仅显示勾选的应用','Show only selected apps'], familyNote:['两个模式的应用名单分别保存。儿童模式退出需验证家长密码。长辈模式进出可直接操作，可设置休息提醒。','Each mode keeps its own app list. Leaving Kids mode requires the parental PIN. Elders mode can be entered and left directly and supports rest reminders.'], saveRules:['保存此模式设置','Save mode settings'], enter:['进入此模式','Enter mode'], leave:['退出当前模式','Leave current mode'], active:['正在使用','Active'], inactive:['未启用','Inactive'],
  onlineImages:['必应壁纸图库','Bing wallpaper library'], onlineVideos:['在线视频图库','Online video library'], browse:['浏览图库','Browse library'], prev:['上一页','Previous'], next:['下一页','Next'], preview:['高清预览','HD preview'], apply:['设置为壁纸','Set wallpaper'], useVideo:['设为动态壁纸','Set video wallpaper'], all:['全部','All'], noItems:['暂无内容','No items'], rotation:['自动切换','Auto rotation'], daily:['每日自动切换','Daily'], onHome:['回到桌面切换','On return home'], custom:['自定义分钟数','Custom minutes'], confirm:['应用','Apply'],
  bingNotice:['图片来自 Bing，归档由 YanGN 提供；版权归各图片权利人所有。在线设置仅使用可替换缓存，不保存到本地照片。','Images from Bing; archive by YanGN. Rights belong to their respective owners. Cache mode keeps only the current working image.'], videoNotice:['视频来自 Apple；缩略图目录参考 Aerial Views。版权归各权利人所有；在线播放需要网络。','Videos from Apple; thumbnail catalog references Aerial Views. All rights remain with their owners. Streaming requires a connection.'],
  privacy:['该页面只在局域网内工作。请勿公开二维码或包含访问口令的地址。','This page works on your local network. Do not share its QR code or token URL publicly.'], attribution:['基于 Aerial 开源项目二次开发，由 Null_ 整理和发布。','Based on the open-source Aerial project; maintained and published by Null_.'], free:['Halo TV 完全免费下载与使用。其他渠道收取的费用并非作者收取；自愿打赏不影响任何功能使用。','Halo TV is free to download and use. Third-party charges are not collected by its author. Donations are optional.']
@@ -21,10 +29,25 @@ Object.entries(labels).forEach(([key,pair])=>{const k='halo_'+key;KEYS.push(k);f
 const H=key=>t('halo_'+key);
 
 const extraLabels={
- onlineVideo:['在线视频','Online videos'],apps:['应用与图标','Apps & icons'],family:['儿童与长辈','Kids & elders'],mobile:['手机管理中心','Phone management'],deviceConnected:['已连接','Connected'],deviceOffline:['未连接','Offline'],myDesktop:['我的桌面','My desktop'],adjust:['调整','Adjust'],uploadMedia:['上传照片或视频','Upload photos or videos'],manageTv:['管理电视','Manage TV'],personalize:['桌面与时钟','Desktop & clock'],personalizeHint:['布局、时钟与天气','Layout, clock & weather'],wallpapersHint:['静态、动态与屏保','Photos, videos & screensavers'],appsHint:['排序、名称与图标','Order, names & icons'],familyHint:['为家人设置专属桌面','A personal home for your family'],moreSettings:['更多设置','More settings'],moreHint:['性能、声音、诊断与关于','Performance, sounds, diagnostics & about'],donate:['打赏作者','Support the author'],donateHint:['自愿支持 · 微信打赏','Optional support · WeChat Pay'],syncHint:['所有更改直接同步到电视','Changes sync directly to your TV'],shortAttribution:['基于 Aerial 二次开发','Based on Aerial'],back:['返回','Back'],static:['静态壁纸','Photo wallpaper'],live:['动态壁纸','Video wallpaper'],localPhotos:['本地照片','Local photos'],localVideos:['本地视频','Local videos'],saverChoice:['屏保选择','Screensaver'],addPhotos:['上传照片','Upload photos'],addVideo:['上传视频','Upload videos'],mediaHint:['上传后可直接设为电视壁纸，原图不会拉伸。','Upload a photo or video to personalize your TV without stretching it.'],wallpaperPreview:['当前壁纸预览','Current wallpaper preview'],desktopPreview:['电视桌面画面','TV home still'],previewHint:['回到电视首页后，点击图片可刷新桌面画面。','Return to the TV home screen and tap to refresh its still.'],refreshPreview:['刷新桌面预览','Refresh desktop preview'],donateTitle:['谢谢你的支持','Thank you for your support'],donateText:['Halo TV 完全免费。喜欢的话，可以请作者喝杯咖啡。','Halo TV is free. If you enjoy it, you can buy the author a coffee.'],wechatPay:['微信打赏','WeChat Pay'],donateInstructions:['在微信内可长按图片尝试识别；也可以保存收款码，再到微信扫一扫中从相册选择。','In WeChat, try holding the image to recognize it. Or save it and select it from the album in WeChat Scan.'],saveQr:['保存微信收款码','Save WeChat payment code'],optional:['自愿支持，金额随心，不影响任何功能使用。','Support is optional and never affects access to any feature.'],gallerySource:['内容来源与版权','Sources & copyright'],verify:['验证','Verify'],up:['上','Up'],down:['下','Down'],directionLeft:['左','Left'],directionRight:['右','Right'],rulesHint:['使用说明','How it works'],weatherCity:['天气城市','Weather location'],returnHome:['返回首页','Back to overview'],languageLabel:['语言','Language'],uploadChoose:['选择上传方式','Choose what to upload'],photoHint:['图片会自动适配电视画面','Images adapt to your TV display'],videoHint:['上传后可用于动态桌面或屏保','Use videos as wallpapers or screensavers'],savedHint:['选择后自动保存到电视','Selections save automatically on TV']
+ onlineVideo:['在线视频','Online videos'],apps:['应用与图标','Apps & icons'],family:['儿童与长辈','Kids & elders'],mobile:['手机管理中心','Phone management'],deviceConnected:['已连接','Connected'],deviceOffline:['未连接','Offline'],myDesktop:['我的桌面','My desktop'],uploadMedia:['上传照片或视频','Upload photos or videos'],manageTv:['管理电视','Manage TV'],personalize:['桌面与时钟','Desktop & clock'],personalizeHint:['布局、时钟与天气','Layout, clock & weather'],wallpapersHint:['静态、动态与屏保','Photos, videos & screensavers'],appsHint:['排序、名称与图标','Order, names & icons'],familyHint:['为家人设置专属桌面','A personal home for your family'],moreSettings:['更多设置','More settings'],moreHint:['性能、声音、诊断与关于','Performance, sounds, diagnostics & about'],donate:['打赏作者','Support the author'],syncHint:['所有更改直接同步到电视','Changes sync directly to your TV'],shortAttribution:['基于 Aerial 二次开发','Based on Aerial'],back:['返回','Back'],static:['静态壁纸','Photo wallpaper'],live:['动态壁纸','Video wallpaper'],localPhotos:['本地照片','Local photos'],localVideos:['本地视频','Local videos'],saverChoice:['屏保选择','Screensaver'],addPhotos:['上传照片','Upload photos'],addVideo:['上传视频','Upload videos'],mediaHint:['上传后可直接设为电视壁纸，原图不会拉伸。','Upload a photo or video to personalize your TV without stretching it.'],wallpaperPreview:['当前壁纸预览','Current wallpaper preview'],desktopPreview:['电视桌面画面','TV home still'],previewHint:['回到电视首页后，点击图片可刷新桌面画面。','Return to the TV home screen and tap to refresh its still.'],refreshPreview:['刷新桌面预览','Refresh desktop preview'],donateTitle:['谢谢你的支持','Thank you for your support'],donateText:['Halo TV 完全免费。喜欢的话，可以请作者喝杯咖啡。','Halo TV is free. If you enjoy it, you can buy the author a coffee.'],optional:['自愿支持，金额随心，不影响任何功能使用。','Support is optional and never affects access to any feature.'],gallerySource:['内容来源与版权','Sources & copyright'],verify:['验证','Verify'],up:['上','Up'],down:['下','Down'],directionLeft:['左','Left'],directionRight:['右','Right'],rulesHint:['使用说明','How it works'],weatherCity:['天气城市','Weather location'],returnHome:['返回首页','Back to overview'],languageLabel:['语言','Language'],uploadChoose:['选择上传方式','Choose what to upload'],photoHint:['图片会自动适配电视画面','Images adapt to your TV display'],videoHint:['上传后可用于动态桌面或屏保','Use videos as wallpapers or screensavers'],savedHint:['选择后自动保存到电视','Selections save automatically on TV']
 };
 for(const[key,pair]of Object.entries(extraLabels)){const k='halo_'+key;KEYS.push(k);for(const l of LANGS){const value=l==='zh'?pair[0]:pair[1];TEXTS[l].push(value);I18N[l][k]=value;}}
 const updateLabels = {
+ desktopLocked: ['桌面已锁定，请在电视上解锁后再修改。','Unlock the desktop on the TV before making changes.','Разблокируйте рабочий стол на ТВ.','Розблокуйте робочий стіл на ТБ.','ТД-да жұмыс үстелінің құлпын ашыңыз.'],
+ desktopLockOff: ['关闭','Off','Выкл.','Вимк.','Өшіру'],
+ desktopLockOn: ['开启','On','Вкл.','Увімк.','Қосу'],
+ desktopLock: ['锁定桌面','Lock desktop','Заблокировать экран','Заблокувати екран','Жұмыс үстелін құлыптау'],
+ followApp: ['跟随 App','Follow App','Цвет приложения','Колір застосунку','Қолданба түсі'],
+ mainWallpaper: ['使用普通桌面壁纸','Use Home wallpaper','Обои главного экрана','Шпалери головного екрана','Басты экран тұсқағазы'],
+ sessionAction: ['到达单次时长后', 'At the session limit', 'По истечении сеанса', 'Після завершення сеансу', 'Көру уақыты біткенде'],
+ sessionQuiz: ['答题续看', 'Take a quiz', 'Ответить на вопросы', 'Відповісти на запитання', 'Сұрақтарға жауап беру'],
+ sessionRest: ['强制休息', 'Take a break', 'Сделать перерыв', 'Зробити перерву', 'Үзіліс жасау'],
+ quizDailyLimit: ['每日答题续看次数', 'Daily quiz renewals', 'Продления за ответы в день', 'Продовження за відповіді на день', 'Жауап беріп көруді жалғастырудың күндік саны'],
+ quizLimitUsed: ['今天的答题续看次数已用完', 'Today’s quiz renewals have been used up', 'Продления за ответы на сегодня исчерпаны', 'Продовження за відповіді на сьогодні вичерпано', 'Бүгін жауап беріп көруді жалғастыру мүмкіндіктері таусылды'],
+ sessionMinutes: ['单次观看时长（分钟，0 为关闭）', 'Session limit (minutes, 0 to disable)', 'Сеанс (минуты, 0 — выкл.)', 'Сеанс (хвилини, 0 — вимк.)', 'Көру ұзақтығы (минут, 0 — өшіру)'],
+ restMinutes: ['休息间隔（分钟，0 为关闭）', 'Break length (minutes, 0 to disable)', 'Перерыв (минуты, 0 — выкл.)', 'Перерва (хвилини, 0 — вимк.)', 'Үзіліс ұзақтығы (минут, 0 — өшіру)'],
+ parentQuiz:['家长出题','Parent questions','Вопросы родителей','Запитання батьків','Ата-ана сұрақтары'],
+ parentQuizHint:['编写题目，选择孩子使用的题库','Write questions and choose a bank','Создайте вопросы и выберите набор','Створіть запитання та оберіть набір','Сұрақ қосып, жинақ таңдаңыз'],
  dockSize: ['Dock 与图标大小','Dock and icon size','Размер Dock и значков','Розмір Dock і значків','Dock пен белгішелер өлшемі'],
  dockSmall: ['小','Small','Малый','Малий','Кіші'],
  dockDefault: ['默认','Default','По умолчанию','Типовий','Әдепкі'],
@@ -33,11 +56,19 @@ const updateLabels = {
  focusedName: ['只显示选中','Focused only','Только выбранное','Лише вибране','Тек таңдалған'],
  allNames: ['全部显示','Show all','Показать все','Показати всі','Барлығын көрсету'],
  largeTitle: ['大标题','Large title','Крупный заголовок','Великий заголовок','Үлкен тақырып'],
- classicSlide: ['经典玻璃滑动','Classic glass slide','Классическое стекло','Класичне скло','Классикалық әйнек'],
+ classicSlide: ['边框玻璃','Bordered glass','Стекло с рамкой','Скло з рамкою','Жиекті әйнек'],
  secondsStyle: ['秒钟样式','Seconds style','Вид секунд','Вигляд секунд','Секундтар көрінісі'],
  numericSeconds: ['数字秒钟','Numeric seconds','Цифры секунд','Цифри секунд','Секунд сандары'],
  blinkingColon: ['跳动冒号','Blinking colon','Мигающее двоеточие','Миготливе двокрапка','Жыпылықтайтын қос нүкте'],
 
+ profileGreeting: ['自定义问候语', 'Custom greeting', 'Своё приветствие', 'Власне привітання', 'Жеке сәлемдесу'],
+ profileGreetingHint: ['输入你想显示的文字', 'Enter your greeting', 'Введите приветствие', 'Введіть привітання', 'Сәлемдесу мәтінін енгізіңіз'],
+ profileAvatar: ['用户头像', 'Profile photo', 'Фото профиля', 'Фото профілю', 'Профиль фотосы'],
+ profileUpload: ['上传头像', 'Upload profile photo', 'Загрузить фото профиля', 'Завантажити фото профілю', 'Профиль фотосын жүктеу'],
+ profileAvatarHelp: ['照片将显示在电视桌面的问候语旁。', 'Your photo appears next to the greeting on the TV desktop.', 'Фото будет рядом с приветствием на рабочем столе ТВ.', 'Фото з’явиться біля привітання на екрані ТБ.', 'Фото ТД жұмыс үстеліндегі сәлемдесудің жанында көрсетіледі.'],
+ profileRemove: ['移除头像', 'Remove photo', 'Удалить фото', 'Видалити фото', 'Фотоны жою'],
+ profileRemoveConfirm: ['移除桌面头像？', 'Remove the desktop photo?', 'Удалить фото с рабочего стола?', 'Видалити фото з робочого столу?', 'Жұмыс үстеліндегі фотоны жою керек пе?'],
+ profileSize: ['支持 8 MB 以内的照片', 'Choose a photo up to 8 MB', 'Выберите фото размером до 8 МБ', 'Виберіть фото розміром до 8 МБ', '8 МБ-тан аспайтын фотоны таңдаңыз'],
  greetingShown: ['显示问候语', 'Show greeting', 'Приветствие', 'Привітання', 'Сәлемдесу'],
  timeShown: ['显示时间', 'Show time', 'Время', 'Час', 'Уақыт'],
  dateShown: ['显示日期', 'Show date', 'Дата', 'Дата', 'Күн'],
@@ -62,6 +93,13 @@ const updateLabels = {
  updateApkFailed: ['传输失败，请检查连接后重试。','Transfer failed. Check the connection and try again.','Передача не удалась. Проверьте подключение.','Передавання не вдалося. Перевірте підключення.','Тасымал сәтсіз аяқталды. Байланысты тексеріңіз.']
 };
 Object.assign(updateLabels, {
+ supportAuthor: ['打赏作者', 'Support the author', 'Поддержать автора', 'Підтримати автора', 'Авторды қолдау'],
+ feedbackShortcut: ['诊断反馈', 'Diagnostics & feedback', 'Диагностика и отзыв', 'Діагностика та відгук', 'Диагностика және пікір'],
+ wechatPay: ['微信赞赏码', 'WeChat appreciation code', 'Код поддержки в WeChat', 'Код підтримки у WeChat', 'WeChat қолдау коды'],
+ qrOriginal: ['查看赞赏码原图', 'View original image', 'Открыть оригинал', 'Відкрити оригінал', 'Түпнұсқаны ашу'],
+ qrSave: ['保存赞赏码', 'Save appreciation code', 'Сохранить код', 'Зберегти код', 'Кодты сақтау'],
+ qrInWeChat: ['长按赞赏码，选择微信提供的识别选项。打开赞赏页后，请核对收款人和金额再确认。', 'Press and hold the code and choose the recognition option if WeChat offers it. Check the recipient and amount before confirming.', 'Нажмите и удерживайте код. Если WeChat предложит распознавание, выберите его. Перед подтверждением проверьте получателя и сумму.', 'Натисніть і утримуйте код. Якщо WeChat запропонує розпізнавання, виберіть його. Перед підтвердженням перевірте одержувача та суму.', 'Кодты басып тұрыңыз. WeChat тану мүмкіндігін ұсынса, оны таңдаңыз. Растамас бұрын алушы мен соманы тексеріңіз.'],
+ qrInBrowser: ['用微信打开此页，可以长按赞赏码尝试识别。也可以保存原图，在微信「扫一扫」中从相册选取。', 'Open this page in WeChat to try recognizing the code with a long press. You can also save the original and select it from your album in WeChat Scan.', 'Откройте страницу в WeChat и попробуйте распознать код долгим нажатием. Также можно сохранить оригинал и выбрать его из галереи в сканере WeChat.', 'Відкрийте сторінку у WeChat і спробуйте розпізнати код тривалим натисканням. Також можна зберегти оригінал і вибрати його з галереї у сканері WeChat.', 'Бетті WeChat арқылы ашып, кодты басып тұрып тануға болады. Түпнұсқаны сақтап, WeChat сканерінде альбомнан да таңдауға болады.'],
  diagnosticsPage: ['诊断与反馈', 'Diagnostics & feedback', 'Диагностика и отзывы', 'Діагностика та відгуки', 'Диагностика және пікірлер'],
  diagnosticsHelp: ['显示诊断后，可复制报告。点「去 GitHub 反馈」会同时复制报告并打开 HaloTV 问题表单。请把报告粘贴到「截图、录屏或日志」，补充复现步骤，并检查是否含个人信息。', 'Show diagnostics to read the report. “Report on GitHub” copies it and opens the HaloTV issue form. Paste under “Screenshots or logs”, add steps to reproduce, and check for personal information.', 'Откройте диагностику, чтобы прочитать отчёт. Кнопка GitHub скопирует его и откроет форму HaloTV. Вставьте отчёт в поле для журналов, добавьте шаги и проверьте личные данные.', 'Відкрийте діагностику, щоб прочитати звіт. Кнопка GitHub скопіює його й відкриє форму HaloTV. Вставте звіт у поле для журналів, додайте кроки та перевірте особисті дані.', 'Есепті оқу үшін диагностиканы ашыңыз. GitHub түймесі есепті көшіріп, HaloTV пішінін ашады. Есепті журналдар өрісіне қойыңыз, қайталау қадамдарын қосып, жеке деректерді тексеріңіз.'],
  diagnosticsPaste: ['诊断信息已复制，请粘贴到 GitHub 表单的「截图、录屏或日志」一栏。', 'Diagnostics copied. Paste them under “Screenshots or logs” on GitHub.', 'Диагностика скопирована. Вставьте её в поле для журналов на GitHub.', 'Діагностику скопійовано. Вставте її в поле для журналів на GitHub.', 'Диагностика көшірілді. Оны GitHub-тағы журналдар өрісіне қойыңыз.'],
@@ -76,16 +114,17 @@ for (const [key, translations] of Object.entries(updateLabels)) {
   I18N[language][entry] = text;
  }
 }
-const iconFiles={dashboard:'television',home:'squares-four',desktop:'sliders-horizontal',clock:'clock',looks:'image',family:'users',performance:'lightning',more:'gear',about:'info',donate:'coffee',upload:'cloud-arrow-up',updateApk:'arrow-clockwise',back:'caret-left',next:'caret-right',refresh:'arrow-clockwise',personalize:'clock',static:'image',live:'play',saver:'television'};
+const iconFiles={dashboard:'television',home:'squares-four',desktop:'sliders-horizontal',clock:'clock',avatar:'image',looks:'image',family:'users',performance:'lightning',more:'gear',about:'info',donate:'coffee',upload:'cloud-arrow-up',updateApk:'arrow-clockwise',back:'caret-left',next:'caret-right',refresh:'arrow-clockwise',personalize:'clock',static:'image',live:'play',saver:'television'};
 function icon(name){const i=el('img','halo-icon');i.src=base+'icons/'+(iconFiles[name]||'gear')+'.svg';i.alt='';i.width=24;i.height=24;return i;}
-const pageIds=['dashboard','home','personalize','desktop','clock','looks','static','live','saver','gallery','family','performance','more','about','donate','upload','updateApk','diagnostics'];
+const lite = window.haloLite === true;
+const pageIds=['dashboard','home','personalize','desktop','clock','avatar','looks','static','live','saver','gallery','family','parentQuiz','performance','remote',...(!lite?['island']:[]),'more','about','donate','upload','updateApk','diagnostics'];
 const page=id=>document.querySelector(`section[data-tab="${id}"]`);
-for(const id of pageIds){if(!TABS.includes(id))TABS.push(id);if(!page(id)){const s=el('section');s.dataset.tab=id;s.hidden=true;$('main').append(s);}TITLES[id]='halo_'+({home:'apps',looks:'wallpapers',gallery:'browse',more:'moreSettings',upload:'uploadChoose'}[id]||id);}
+for(const id of pageIds){if(!TABS.includes(id))TABS.push(id);if(!page(id)){const s=el('section');s.dataset.tab=id;s.hidden=true;$('main').append(s);}TITLES[id]='halo_'+({home:'apps',avatar:'profileAvatar',looks:'wallpapers',gallery:'browse',more:'moreSettings',upload:'uploadChoose'}[id]||id);}
 $('nav').hidden=true;
+const main = $('main');
 const header=$('header');const title=$('#title');header.className='halo-header';header.replaceChildren();
 const back=el('button','halo-back');back.type='button';back.append(icon('back'),el('span','',H('back')));back.onclick=()=>goBack();
-const heading=el('div','halo-heading');heading.append(title);const subtitle=el('p','halo-subtitle',H('mobile'));heading.append(subtitle);
-const status=el('span','halo-connected',H('deviceConnected'));status.setAttribute('role','status');header.append(back,heading,status);
+header.append(back, title);
 const legacyBack=el('button');legacyBack.id='homeBack';legacyBack.hidden=true;legacyBack.onclick=()=>{arrView=null;renderArrange('back');};header.append(legacyBack);
 const footer=el('footer','halo-footer');footer.append(el('div','',H('syncHint')),el('div','',H('shortAttribution')));$('main').append(footer);
 const oldLooks=page('looks');const legacy=el('div');legacy.hidden=true;legacy.id='halo-legacy';$('main').append(legacy);
@@ -94,15 +133,39 @@ const moreLegacy=page('more');while(moreLegacy.firstChild)legacy.append(moreLega
 function card(label){const c=el('div','halo-card');if(label)c.append(el('h2','',H(label)));return c;}
 function routeRow(id,label,hint,iconName){const b=el('button','halo-route');b.type='button';b.append(icon(iconName||id));const text=el('span','halo-route-text');text.append(el('b','',H(label)));if(hint)text.append(el('small','',H(hint)));b.append(text,icon('next'));b.lastChild.classList.add('halo-chevron');b.onclick=()=>show(id);return b;}
 function group(...rows){const g=el('div','halo-group');g.append(...rows);return g;}
-const dashboard=page('dashboard');const previewHeading=el('div','halo-section-heading');previewHeading.append(el('h2','',H('myDesktop')));const adjust=el('button','halo-adjust');adjust.append(el('span','',H('adjust')),icon('next'));adjust.onclick=()=>show('personalize');previewHeading.append(adjust);
-const previewButton=el('button','halo-tv-preview');previewButton.type='button';previewButton.setAttribute('aria-label',H('refreshPreview'));const preview=el('img');preview.alt=H('myDesktop');preview.hidden=true;preview.decoding='async';previewButton.append(preview);previewButton.onclick=()=>refreshPreview(true);
-const previewNote=el('p','halo-preview-note');previewNote.hidden=true;
-const uploadButton=el('button','halo-upload-main');uploadButton.append(icon('upload'),el('span','',H('uploadMedia')));uploadButton.onclick=()=>show('upload');
-const pushButton = el('button','halo-upload-main halo-upload-apk');
-pushButton.type = 'button';
-pushButton.append(icon('updateApk'), el('span','',H('updateApk')));
-pushButton.onclick = () => show('updateApk');
-const lite = window.haloLite === true;
+const dashboard = page('dashboard');
+const homeHeader = el('header', 'halo-home-brand');
+const brand = el('div');
+brand.append(el('h1', '', 'HaloTV'), el('p', 'halo-subtitle', H('mobile')));
+const status = el('span', 'halo-connected', H('deviceConnected'));
+status.setAttribute('role', 'status');
+homeHeader.append(brand, status);
+
+const previewButton = el('button', 'halo-tv-preview');
+previewButton.type = 'button';
+previewButton.setAttribute('aria-label', H('refreshPreview'));
+previewButton.setAttribute('aria-describedby', 'halo-preview-hint');
+const preview = el('img');
+preview.alt = H('myDesktop');
+preview.hidden = true;
+preview.decoding = 'async';
+const previewState = el('span', 'halo-preview-state', H('loading'));
+previewState.setAttribute('role', 'status');
+previewButton.append(preview, previewState);
+previewButton.onclick = () => refreshPreview(true);
+const previewArea = el('div', 'halo-preview-area');
+previewArea.append(previewButton);
+const previewTitle = el('h2', 'halo-preview-title', H('myDesktop'));
+const previewNote = el('p', 'halo-preview-note', H('previewHint'));
+previewNote.id = 'halo-preview-hint';
+function homeAction(destination, label, symbol) {
+ const button = el('button', 'halo-home-action');
+ button.type = 'button';
+ button.dataset.page = destination;
+ button.append(icon(symbol || destination), el('span', '', H(label)));
+ button.onclick = () => show(destination);
+ return button;
+}
 if (lite) {
  const wording = {
   live: ['本地视频屏保', 'Local video screensaver', 'Локальное видео', 'Локальне відео', 'Жергілікті бейне'],
@@ -112,11 +175,22 @@ if (lite) {
  };
  for (const [key, values] of Object.entries(wording)) LANGS.forEach((lang, i) => { I18N[lang]['halo_' + key] = values[updateLanguages.indexOf(lang)] || values[1]; });
 }
-const uploadActions = el('div','halo-home-uploads');
-uploadActions.append(uploadButton);
-uploadActions.append(pushButton);
-dashboard.append(previewHeading,previewButton,previewNote,uploadActions,el('h2','halo-section-label',H('manageTv')),group(routeRow('personalize','personalize','personalizeHint'),routeRow('looks','wallpapers','wallpapersHint'),routeRow('home','apps','appsHint'),routeRow('family','family','familyHint')),group(routeRow('more','moreSettings','moreHint')),group(routeRow('donate','donate','donateHint')));
-page('personalize').append(group(routeRow('desktop','desktop','plate'),routeRow('clock','clock','personalizeHint')),el('p','halo-note',H('savedHint')));
+const desktopCard = el('div', 'halo-home-preview');
+desktopCard.append(homeHeader, previewArea, previewTitle, previewNote);
+const quickActions = el('div', 'halo-home-actions');
+quickActions.append(homeAction('donate', 'supportAuthor'), homeAction('diagnostics', 'feedbackShortcut', 'about'),
+ homeAction('upload', 'uploadMedia'), homeAction('updateApk', 'updateApk'));
+function familyEntry(kind) {
+ const entry = routeRow('family',kind,null,'family');
+ entry.onclick = () => { familyKind = kind; familyDirty = false; show('family'); renderFamily(true); };
+ return entry;
+}
+const categories = group(routeRow('personalize', 'personalize', 'personalizeHint'),
+ routeRow('looks', 'wallpapers', 'wallpapersHint'), routeRow('home', 'apps', 'appsHint'),
+ routeRow('avatar','profileAvatar',null,'personalize'), familyEntry('kids'), familyEntry('elders'), routeRow('more', 'moreSettings', 'moreHint'));
+categories.classList.add('halo-home-settings');
+dashboard.append(desktopCard, quickActions, el('h2', 'halo-section-label', H('manageTv')), categories);
+page('personalize').append(group(routeRow('desktop','desktop','plate'),routeRow('clock','clock','personalizeHint'),routeRow('remote','remote',null,'more'),...(!lite?[routeRow('island','island',null,'live')]:[])),el('p','halo-note',H('savedHint')));
 page('more').append(group(routeRow('performance','performance','moreHint'),routeRow('about','about','shortAttribution')));
 page('more').append(group(routeRow('diagnostics','diagnosticsPage',null,'about')));
 const langRow=$('#lang').closest('.list');if(langRow){const oldModel=langRow.firstElementChild;oldModel.hidden=true;page('more').append(langRow);}page('more').append(el('p','halo-note',H('privacy')));
@@ -228,21 +302,150 @@ diagnosticCopy.onclick = () => toast(t(copyDiagnosticReport() ? 'toast_copied' :
 diagnosticGithub.onclick = () => toast(copyDiagnosticReport() ? H('diagnosticsPaste') : t('toast_copy_manual'));
 
 const about=card();about.append(el('p','',H('attribution')),el('p','',H('free')),el('h2','',H('gallerySource')),el('p','',H('bingNotice')));if(!lite)about.append(el('p','',H('videoNotice')));for(const url of ['https://github.com/Null9797/halo-tv','https://halo-tv.pages.dev/','https://pan.quark.cn/s/a14e3ab2dd41','https://github.com/pengchujin/aerial-tv','https://github.com/ygnstudio/bing_wallpaper_archive',...(!lite?['https://github.com/theothernt/AerialViews']:[])]){const a=el('a','',url);a.href=url;a.target='_blank';a.rel='noopener';const p=el('p');p.append(a);about.append(p);}page('about').append(about);
-const settingRoots={};for(const id of ['desktop','clock','saver','live','performance']){const root=card();root.id='halo-settings-'+id;settingRoots[id]=root;page(id).prepend(root);}
+const settingRoots={};for(const id of ['desktop','clock','saver','live','performance','remote',...(!lite?['island']:[])]){const root=card();root.id='halo-settings-'+id;settingRoots[id]=root;page(id).prepend(root);}
 const opt=(v,k)=>[v,H(k)];
-const fields={desktop:[['oneRowHome','layout',[opt(true,'single'),opt(false,'double')]],['homeColumns','columns',[[4,'4'],[5,'5'],[6,'6']]],['peekNextRow','peek'],['appNameStyle','nameStyle',[opt(0,'focusedName'),opt(1,'allNames'),opt(2,'largeTitle')]],['plateStyle','plate',[opt(0,'frosted'),opt(1,'liquid'),opt(2,'none')]],['dockSize','dockSize',[opt(0,'dockSmall'),opt(1,'dockDefault'),opt(2,'dockLarge')]],['focusStyle','focus',[opt('high_contrast','contrast'),opt('standard','standard'),opt('liquid_slide','slide'),opt('classic_glass_slide','classicSlide')]],['clockTextColor','color',[opt(0,'white'),opt(1,'gray'),opt(2,'black')]],['settingsIconPosition','iconPosition',[opt(0,'leftCorner'),opt(1,'right'),opt(2,'corner')]],['settingsIconVisibility','visibility',[opt(0,'always'),opt(1,'fade'),opt(2,'hidden')]]],clock:[['clockPosition','clockPosition',[opt(0,'left'),opt(1,'right'),opt(2,'center'),opt(3,'statusbar')]],['clockSizeMode','clockSize',[opt(0,'normal'),opt(1,'large'),opt(2,'bold')]],['clock24Hour','format',[opt(true,'h24'),opt(false,'h12')]],['showHomeGreeting','greetingShown'],['showHomeTime','timeShown'],['showHomeDate','dateShown'],['showWeather','weatherShown'],['showLunarDate','lunar'],['showDeviceCapacity','capacity']],saver:[['screensaverMinutes','saverStart',[opt(0,'never'),...[2,5,10,20].map(n=>[n,n+' '+H('min')])]],['backStartsScreensaver','backSaver'],['flipClock24Hour','flipFormat',[opt(true,'h24'),opt(false,'h12')]],['flipClockSeconds','seconds'],['flipClockSecondsStyle','secondsStyle',[opt(0,'numericSeconds'),opt(1,'blinkingColon')]],['screensaverClock','saverClock'],['aerialQuality','quality',[opt('auto','auto'),['1080p','1080p'],['4k','4K'],['dolby_vision','4K Dolby Vision']]]],live:[['videoWallpaperMuted','mute'],['videoWallpaperFit','fit'],['wallpaperAlwaysMoves','motion']],performance:[['effects','effects',[opt('lite','smooth'),opt('auto','balanced'),opt('full','visual')]],['uiSounds','sound',[opt('tv','tv'),opt('aerial','halo'),opt('soft','soft'),opt('crystal','crystal'),opt('off','off')]],['autoCleanIdle','idleClean']]};
+const soundOptions=[opt('aerial','halo'),opt('soft','soft'),opt('wood','wood'),opt('pop','pop'),opt('bell','bell'),opt('off','off')];
+const fields={desktop:[['oneRowHome','layout',[opt(true,'single'),opt(false,'double')]],['homeColumns','columns',[[4,'4'],[5,'5'],[6,'6']]],['peekNextRow','peek'],['appNameStyle','nameStyle',[opt(0,'focusedName'),opt(1,'allNames'),opt(2,'largeTitle')]],['plateStyle','plate',[opt(0,'frosted'),opt(1,'liquid'),opt(2,'none')]],['dockSize','dockSize',[opt(0,'dockSmall'),opt(1,'dockDefault'),opt(2,'dockLarge')]],['focusStyle','focus',[opt('high_contrast','contrast'),opt('standard','standard'),opt('liquid_slide','slide'),opt('classic_glass_slide','classicSlide')]],['clockTextColor','color',[opt(3,'auto'),opt(0,'white'),opt(1,'gray'),opt(2,'black')]],['settingsIconPosition','iconPosition',[opt(0,'leftCorner'),opt(1,'right'),opt(2,'corner')]],['settingsIconVisibility','visibility',[opt(0,'always'),opt(1,'fade'),opt(2,'hidden')]]],clock:[['clockPosition','clockPosition',[opt(0,'left'),opt(1,'right'),opt(2,'center'),opt(3,'statusbar')]],['clockSizeMode','clockSize',[opt(0,'normal'),opt(1,'large'),opt(2,'bold')]],['clockHours','format',[opt('system','auto'),opt('24','h24'),opt('12','h12')]],['showHomeGreeting','greetingShown'],['showHomeTime','timeShown'],['showHomeDate','dateShown'],['showWeather','weatherShown'],['showLunarDate','lunar'],['showDeviceCapacity','capacity']],saver:[['screensaverMinutes','saverStart',[opt(0,'never'),...[2,5,10,20].map(n=>[n,n+' '+H('min')])]],['backStartsScreensaver','backSaver'],['flipClock24Hour','flipFormat',[opt(true,'h24'),opt(false,'h12')]],['flipClockSeconds','seconds'],['flipClockSecondsStyle','secondsStyle',[opt(0,'numericSeconds'),opt(1,'blinkingColon')]],['screensaverClock','saverClock'],['aerialQuality','quality',[opt('auto','auto'),['1080p','1080p'],['4k','4K'],['dolby_vision','4K Dolby Vision']]]],live:[['videoWallpaperMuted','mute'],['videoWallpaperFit','fit'],['wallpaperAlwaysMoves','motion']],performance:[['effects','effects',[opt('lite','smooth'),opt('auto','balanced'),opt('full','visual')]],['uiSounds','sound',soundOptions],['autoCleanIdle','idleClean']]};
 if (lite) {
   fields.desktop.find(([key]) => key === 'plateStyle')[2] = [opt(0,'frosted'), opt(2,'none')];
   fields.desktop.find(([key]) => key === 'focusStyle')[2] = [opt('high_contrast','contrast'), opt('standard','standard'), opt('classic_glass_slide','classicSlide')];
-  fields.clock.find(([key]) => key === 'clock24Hour').splice(0, 3, 'clockHours', 'format', [opt('system','auto'), opt('24','h24'), opt('12','h12')]);
   fields.saver = fields.saver.filter(([key]) => key !== 'aerialQuality');
-  fields.performance = [['uiSounds','sound',[opt('tv','tv'),opt('aerial','halo'),opt('soft','soft'),opt('off','off')]],['autoCleanIdle','idleClean']];
+  fields.performance = [['uiSounds','sound',soundOptions],['autoCleanIdle','idleClean']];
   fields.live = [];
 }
+fields.remote = [fields.desktop.find(([key])=>key==='focusStyle'), ['uiSounds','sound',soundOptions]];
+fields.desktop = fields.desktop.filter(([key])=>key!=='focusStyle');
+fields.performance = fields.performance.filter(([key])=>key!=='uiSounds');
+fields.desktop.splice(fields.desktop.findIndex(([key])=>key==='dockSize'),0,
+ ['compactDockCorners','dockShape',[opt(false,'rounded'),opt(true,'compact')]]);
+if(!lite) fields.island = [['islandEnabled','islandEnabled'],['islandMusic','islandMusic'],
+ ['islandTransfers','islandTransfers'],['islandUpdates','islandUpdates']];
 let saving=false;
-async function save(path,body){if(saving)return false;saving=true;try{let result=await api(path,body);if(result.kidsLocked&&await authorize())result=await api(path,body);if(result.saved===false||result.kidsLocked){take(result);toast(H('failed'),true);return false;}take(result);toast(H('saved'));return true;}catch(e){toast(H('failed'),true);return false;}finally{saving=false;}}
-function settingRow(key,label,options){const row=el('label','halo-row');row.append(el('span','',H(label)));const input=el(options?'select':'input');input.dataset.haloKey=key;if(options){for(const [value,text]of options){const o=el('option','',text);o.value=String(value);input.append(o);}input.value=String(state.halo[key]);}else{input.type='checkbox';input.checked=state.halo[key]===true;}input.onchange=async()=>{input.disabled=true;const value=options?input.value:String(input.checked);const ok=await save('api/halo/settings',{key,value});if(!ok){if(options)input.value=String(state.halo[key]);else input.checked=!!state.halo[key];}input.disabled=false;};row.append(input);return row;}
-let settingsStamp='';function renderSettings(){if(!state||!state.halo)return;apkBuild.textContent=H('updateApkCurrent')+': Halo TV '+(state.halo.version||'')+' · '+(state.halo.edition||(lite?'Lite':''));const stamp=JSON.stringify(state.halo)+state.screensaver;if(stamp===settingsStamp)return;settingsStamp=stamp;for(const [id,defs] of Object.entries(fields)){const root=settingRoots[id];root.querySelectorAll('.halo-row').forEach(n=>n.remove());for(const f of defs){if(id==='saver'&&((f[0].startsWith('flipClock')&&state.screensaver!=='flip_clock')||(f[0]==='aerialQuality'&&state.screensaver!=='aerial')||(f[0]==='flipClockSecondsStyle'&&!state.halo.flipClockSeconds)))continue;root.append(settingRow(...f));}}status.textContent=H('deviceConnected');status.classList.remove('offline');}
+async function save(path,body){if(saving)return false;saving=true;try{let result=await api(path,body);if(result.kidsLocked&&await authorize())result=await api(path,body);if(result.saved===false||result.kidsLocked){take(result);toast(H(result.desktopLocked?'desktopLocked':'failed'),true);return false;}take(result);toast(H('saved'));return true;}catch(e){toast(H('failed'),true);return false;}finally{saving=false;}}
+// Remote & sound, clock and other settings may be changed in rapid succession on a phone.
+let pendingSetting = Promise.resolve();
+function saveSetting(key, value) {
+ const request = pendingSetting.then(()=>save('api/halo/settings',{key,value}));
+ pendingSetting=request.catch(()=>false);
+ return request;
+}
+function settingRow(key,label,options){const row=el('label','halo-row');row.append(el('span','',H(label)));const input=el(options?'select':'input');input.dataset.haloKey=key;if(options){for(const [value,text]of options){const o=el('option','',text);o.value=String(value);input.append(o);}input.value=String(state.halo[key]);}else{input.type='checkbox';input.checked=state.halo[key]===true;}input.onchange=async()=>{input.disabled=true;const value=options?input.value:String(input.checked);const ok=await saveSetting(key,value);if(!ok){if(options)input.value=String(state.halo[key]);else input.checked=!!state.halo[key];}input.disabled=false;};row.append(input);return row;}
+function renderProfile(root) {
+  const row = el('form', 'halo-row halo-profile-greeting');
+  row.append(el('span', '', H('profileGreeting')));
+  const input = el('input');
+  input.type = 'text';
+  input.maxLength = 120;
+  input.placeholder = H('profileGreetingHint');
+  input.setAttribute('aria-label', H('profileGreeting'));
+  input.value = state.halo.customGreeting || '';
+  const apply = el('button', 'halo-action', H('confirm'));
+  apply.type = 'submit';
+  row.append(input, apply);
+  row.onsubmit = async event => {
+    event.preventDefault();
+    apply.disabled = true;
+    await save('api/halo/settings', {key: 'customGreeting', value: input.value});
+    apply.disabled = false;
+  };
+  root.append(row);
+
+}
+
+const avatarEditor = card();
+page('avatar').append(avatarEditor);
+let avatarStamp;
+function renderAvatar() {
+  if (!state?.halo) return;
+  const { hasAvatar, avatarRevision } = state.halo;
+  const stamp = String(hasAvatar) + (avatarRevision || '');
+  if (stamp === avatarStamp) return;
+  avatarStamp = stamp;
+  const avatar = el('div', 'halo-row');
+  if (hasAvatar) {
+    const photo = el('img');
+    photo.alt = H('profileAvatar');
+    photo.src = base + 'api/halo/avatar?v=' + encodeURIComponent(avatarRevision || '');
+    photo.style.cssText = 'width:38px;height:38px;border-radius:50%;object-fit:cover;flex:0 0 38px;';
+    avatar.append(photo);
+  }
+  const picker = el('input');
+  picker.type = 'file';
+  picker.accept = 'image/*';
+  picker.hidden = true;
+  const upload = el('button', 'halo-action', H('profileUpload'));
+  upload.onclick = () => picker.click();
+  picker.onchange = async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    picker.value = '';
+    if (file.size < 1 || file.size > 8 * 1024 * 1024) { toast(H('profileSize'), true); return; }
+    upload.disabled = true;
+    try {
+      const send = async () => {
+        const response = await fetch(base + 'api/halo/avatar', {
+          method: 'POST', body: file, headers: pinHeaders({'Content-Type': 'application/octet-stream'}),
+        });
+        if (!response.ok) throw new Error(response.status);
+        const next = await response.json();
+        kidsRefused(next);
+        return next;
+      };
+      let next = await send();
+      if (next.kidsLocked && await authorize()) next = await send();
+      if (!next.saved || next.kidsLocked) {
+        toast(H(next.desktopLocked ? 'desktopLocked' : 'failed'), true);
+        return;
+      }
+      take(next);
+      toast(H('saved'));
+    } catch (_) { toast(H('failed'), true); }
+    finally { upload.disabled = false; }
+  };
+  avatar.append(picker, upload);
+  if (hasAvatar) {
+    const remove = el('button', 'halo-action secondary', H('profileRemove'));
+    remove.onclick = async () => {
+      if (!window.confirm(H('profileRemoveConfirm'))) return;
+      remove.disabled = true;
+      await save('api/halo/avatar/remove', {});
+      remove.disabled = false;
+    };
+    avatar.append(remove);
+  }
+  avatarEditor.replaceChildren(el('p', 'halo-note', H('profileAvatarHelp')), avatar);
+}
+function choiceList(root,key,title,options,limit) {
+ const box=el('fieldset','halo-choice-list');
+ box.append(el('legend','',H(title)));
+ const chosen=state.halo[key]||[];
+ for(const [value,name] of options) {
+  const row=el('label','halo-row'), input=el('input');
+  input.type='checkbox'; input.checked=chosen.includes(value);
+  input.disabled=!input.checked && chosen.length>=limit;
+  const order=limit===3 && input.checked ? (chosen.indexOf(value)+1)+' · ' : '';
+  row.append(el('span','',order+name),input); box.append(row);
+  input.onchange=async()=>{
+   const next=input.checked?[...chosen,value]:chosen.filter(v=>v!==value);
+   box.disabled=true;
+   if(!await saveSetting(key,next.join(',')))input.checked=chosen.includes(value);
+   box.disabled=false;
+  };
+ }
+ root.append(box);
+}
+let settingsStamp='';function renderSettings(){if(!state||!state.halo)return;apkBuild.textContent=H('updateApkCurrent')+': Halo TV '+(state.halo.version||'')+' · '+(state.halo.edition||(lite?'Lite':''));const stamp=JSON.stringify(state.halo)+state.screensaver+((tab==='island')?JSON.stringify((state.apps||[]).map(a=>[a.key,a.label])):'');if(stamp===settingsStamp)return;settingsStamp=stamp;for(const [id,defs] of Object.entries(fields)){const root=settingRoots[id];root.querySelectorAll('.halo-row, .halo-profile-link, .halo-choice-list').forEach(n=>n.remove());for(const f of defs){if(id==='island'&&f[0]!=='islandEnabled'&&!state.halo.islandEnabled)continue;if(id==='saver'&&((f[0].startsWith('flipClock')&&state.screensaver!=='flip_clock')||(f[0]==='aerialQuality'&&state.screensaver!=='aerial')||(f[0]==='flipClockSecondsStyle'&&!state.halo.flipClockSeconds)))continue;root.append(settingRow(...f));if(id==='clock'&&f[0]==='showHomeGreeting')renderProfile(root);}
+ if(id==='desktop')choiceList(root,'desktopShortcuts','shortcutSlots',state.halo.shortcutOptions||[],3);
+ if(id==='clock')root.append(el('p','halo-row halo-note',H('capacityHint')));
+ if(id==='island' && state.halo.islandEnabled){
+  root.append(settingRow('islandPosition','islandPosition',state.halo.islandPositions));
+  if(state.halo.islandMusic){
+   const apps=new Map((state.apps||[]).filter(a=>!a.source && a.key!=='app.halotv.launcher').map(a=>[a.key,a.label]));
+   for(const key of state.halo.islandPackages||[])if(!apps.has(key))apps.set(key,key);
+   choiceList(root,'islandPackages','islandPackages',apps,Infinity);
+  }
+ }
+}status.textContent=H('deviceConnected');status.classList.remove('offline');}
 // The original family form predates HaloTV quizzes and elders' independent app list.
 renderKids=()=>{};
 let familyKind='kids',familyStamp='',familyDirty=false;const familyRoot=card('family');familyRoot.oninput=()=>{familyDirty=true;};page('family').append(familyRoot);
@@ -252,14 +455,223 @@ function stopSheetMedia(){document.querySelectorAll('#sheetBody video').forEach(
 openSheet=function(build){stopSheetMedia();engineOpenSheet(build);};
 closeSheet=function(){stopSheetMedia();if(authResolve){authResolve(false);authResolve=null;}engineCloseSheet();};
 async function authorize(){if(!state.kids.pinSet){toast(H('needPin'),true);return false;}return new Promise(resolve=>{authResolve=resolve;openSheet(body=>{body.append(el('h2','',H('authorize')));const form=el('form','halo-pin-form');const input=el('input');input.type='password';input.autocomplete='off';input.maxLength=4;input.setAttribute('aria-label',H('authorize'));input.inputMode=state.kids.pinArrows?'text':'numeric';input.readOnly=state.kids.pinArrows;form.append(input);if(state.kids.pinArrows){const arrows=el('div','halo-actions');for(const[code,label]of [['U','up'],['D','down'],['L','directionLeft'],['R','directionRight']]){const b=el('button','halo-action secondary',H(label));b.type='button';b.onclick=()=>{if(input.value.length<4)input.value+=code;};arrows.append(b);}form.append(arrows);}const verify=el('button','halo-action',H('verify'));verify.type='submit';form.append(verify);form.onsubmit=async e=>{e.preventDefault();if(input.value.length!==4)return;verify.disabled=true;try{await kidsUnlock(input.value);if(kidsPin){authResolve=null;engineCloseSheet();resolve(true);}else input.value='';}finally{verify.disabled=false;}};body.append(form);const cancel=el('button','halo-action secondary',t('cancel'));cancel.onclick=()=>closeSheet();body.append(cancel);setTimeout(()=>{if(!input.readOnly)input.focus();},200);});});}
+// The editor and its answers are loaded only when a parent opens this page.
+let parentEditor = null, parentScript = null, parentVisit = 0;
+function closeParentQuiz() {
+ parentVisit++;
+ if (parentEditor) parentEditor.close();
+ page('parentQuiz').replaceChildren();
+}
+async function openParentQuiz() {
+ const visit = ++parentVisit;
+ const root = page('parentQuiz');
+ root.replaceChildren(el('p','halo-note',H('loading')));
+ try {
+  if (!parentScript) parentScript = new Promise((resolve, reject) => {
+   const script = document.createElement('script');
+   script.src = base + 'parent-quiz.js';
+   script.onload = resolve;
+   script.onerror = () => { parentScript = null; script.remove(); reject(new Error('load')); };
+   document.head.append(script);
+  });
+  await parentScript;
+  if (visit !== parentVisit || tab !== 'parentQuiz') return;
+  if (!parentEditor) parentEditor = window.haloParentQuestions({
+   root, el, H, t, lang: LANG, api, toast, authorize, hasPin: () => !!kidsPin,
+   pinSet: () => !!state?.kids?.pinSet
+  });
+  parentEditor.open();
+ } catch (error) {
+  if (visit !== parentVisit) return;
+  const retry = el('button','halo-action',H('retry'));
+  retry.onclick = openParentQuiz;
+  root.replaceChildren(retry);
+ }
+}
 function numberField(root,label,value,max=1440){const row=el('label','halo-row');row.append(el('span','',H(label)));const input=el('input');input.type='number';input.min='0';input.max=String(max);input.step='1';input.value=String(value);row.append(input);root.append(row);return input;}
 function renderFamily(force){if(!state)return;const k=state.kids||{};const stamp=JSON.stringify(k)+familyKind+!!kidsPin;if(!force&&(stamp===familyStamp||familyDirty))return;if(familyRoot.contains(document.activeElement)&&!force)return;familyDirty=false;familyStamp=stamp;familyRoot.replaceChildren();const help=el('details','halo-help');help.append(el('summary','',H('rulesHint')),el('p','',H('familyNote')));familyRoot.append(help);
  const tabs=el('div','halo-actions');for(const kind of ['kids','elders']){const b=el('button','halo-action'+(familyKind===kind?'':' secondary'),H(kind));b.onclick=()=>{familyKind=kind;renderFamily(true);};tabs.append(b);}familyRoot.append(tabs);
- const info=el('p','',H(k.active?'active':'inactive')+(k.active?' · '+H(k.kind):''));familyRoot.append(info);const auth=el('button','halo-action secondary',H('authorize'));auth.onclick=authorize;familyRoot.append(auth);if(!k.pinSet)familyRoot.append(el('p','halo-note',H('needPin')));
- const form=el('form');const values={};if(familyKind==='kids'){values.weekday=numberField(form,'weekdays',k.weekdayMinutes||0);values.weekend=numberField(form,'weekends',k.weekendMinutes||0);const timeRow=el('label','halo-row');timeRow.append(el('span','',H('end')));values.end=el('input');values.end.type='time';values.end.value=k.endMinute?minClock(k.endMinute).padStart(5,'0'):'';timeRow.append(values.end);form.append(timeRow);values.breakEvery=numberField(form,'every',k.breakEvery||0);values.quizRewardMax=numberField(form,'reward',k.quizRewardMax||10,120);values.quizRewardMax.min='1';}else values.elderReminderMinutes=numberField(form,'reminder',k.elderReminderMinutes||0);
- form.append(el('h2','halo-online-title',H('allowed')));const checks=el('div','halo-checks');const selected=new Set((familyKind==='kids'?k.kidsAllowed:k.eldersAllowed)||[]);for(const item of k.candidates||[]){const l=el('label');const check=el('input');check.type='checkbox';check.value=item.key;check.checked=selected.has(item.key);l.append(check,el('span','',item.label));checks.append(l);}form.append(checks);
- async function config(enter){if(!kidsPin){await authorize();if(!kidsPin)return;}if(!form.reportValidity())return;const body={editOnly:enter?'0':'1',kind:familyKind,allowed:[...checks.querySelectorAll('input:checked')].map(n=>n.value).join('\n'),enabled:enter?'1':(k.enabled?'1':'0')};for(const [key,input]of Object.entries(values)){if(key==='end'){body.end=input.value?String(Number(input.value.slice(0,2))*60+Number(input.value.slice(3))):'0';}else body[key]=input.value;}if(await save('api/kids/config',body)){if(enter)await save('api/kids/start',{});renderFamily(true);}}
- const actions=el('div','halo-actions');const submit=el('button','halo-action',H('saveRules'));submit.type='submit';form.onsubmit=e=>{e.preventDefault();config(false);};actions.append(submit);const enter=el('button','halo-action secondary',H('enter'));enter.type='button';enter.onclick=()=>config(true);actions.append(enter);if(k.active){const leave=el('button','halo-action secondary',H('leave'));leave.type='button';leave.onclick=async()=>{if(!kidsPin)await authorize();if(kidsPin)await save('api/kids/leave',{});};actions.append(leave);}form.append(actions);familyRoot.append(form);
+ if (familyKind === 'kids') familyRoot.append(group(routeRow('parentQuiz','parentQuiz','parentQuizHint','family')));
+ const kidsActive = k.active && k.kind === 'kids';
+ const needsPin = familyKind === 'kids' || kidsActive;
+ const info = el('p', '', H(k.active ? 'active' : 'inactive') + (k.active ? ' · ' + H(k.kind) : ''));
+ familyRoot.append(info);
+ if (needsPin) {
+  const auth = el('button', 'halo-action secondary', H('authorize'));
+  auth.onclick = authorize;
+  familyRoot.append(auth);
+  if (!k.pinSet) familyRoot.append(el('p', 'halo-note', H('needPin')));
+ }
+ const form = el('form');
+ const values = {};
+ if (familyKind === 'kids') {
+  values.weekday = numberField(form, 'weekdays', k.weekdayMinutes || 0);
+  values.weekend = numberField(form, 'weekends', k.weekendMinutes || 0);
+  const timeRow = el('label', 'halo-row');
+  timeRow.append(el('span', '', H('end')));
+  values.end = el('input');
+  values.end.type = 'time';
+  values.end.value = k.endMinute ? minClock(k.endMinute).padStart(5, '0') : '';
+  timeRow.append(values.end);
+  form.append(timeRow);
+
+  const actionRow = el('label', 'halo-row');
+  const action = el('select');
+  for (const [value, label] of [['1', 'sessionQuiz'], ['0', 'sessionRest']]) {
+   const option = el('option', '', H(label));
+   option.value = value;
+   action.append(option);
+  }
+  action.value = k.breakRequiresQuiz === false ? '0' : '1';
+  values.breakRequiresQuiz = action;
+  actionRow.append(el('span', '', H('sessionAction')), action);
+  form.append(actionRow);
+  values.breakEvery = numberField(form, 'every', k.breakEvery || 0);
+  values.breakMinutes = numberField(form, 'restMinutes', k.breakMinutes ?? 5, 120);
+  values.quizRewardMax = numberField(form, 'reward', k.quizRewardMax || 10, 120);
+  values.quizRewardMax.min = '1';
+
+  let sessionAction = action.value;
+  let dailyLimit = k.quizDailyLimit ?? -1;
+  const limitInput = el('input');
+  limitInput.type = 'hidden';
+  values.quizDailyLimit = limitInput;
+  const editLimit = el('button', 'halo-row halo-quiz-limit-row');
+  editLimit.type = 'button';
+  const limitLabel = el('span', '', H('quizDailyLimit'));
+  const limitValue = el('span');
+  editLimit.append(limitLabel, limitValue);
+  form.append(editLimit);
+
+  function editDailyLimit() {
+   const picker = el('dialog', 'halo-quiz-limit-dialog');
+   picker.append(el('h3', '', H('quizDailyLimit')));
+   const choices = el('select');
+   choices.setAttribute('aria-label', H('quizDailyLimit'));
+   for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0]) {
+    const item = el('option', '', n ? String(n) : t('ks_nolimit'));
+    item.value = String(n);
+    choices.append(item);
+   }
+   choices.value = String(dailyLimit < 0 ? 3 : dailyLimit);
+   picker.append(choices);
+   const buttons = el('div', 'halo-actions');
+   const cancel = el('button', 'halo-action secondary', t('cancel'));
+   const confirm = el('button', 'halo-action', H('confirm'));
+   cancel.type = confirm.type = 'button';
+   const dismiss = () => picker.remove();
+   cancel.onclick = dismiss;
+   confirm.onclick = () => {
+    familyDirty = true;
+    sessionAction = '1';
+    action.value = sessionAction;
+    dailyLimit = Number(choices.value);
+    showSessionFields();
+    dismiss();
+   };
+   picker.addEventListener('cancel', dismiss);
+   buttons.append(cancel, confirm);
+   picker.append(buttons);
+   form.append(picker);
+   if (typeof picker.showModal === 'function') picker.showModal();
+   else picker.setAttribute('open', '');
+  }
+
+  function showSessionFields() {
+   const quiz = sessionAction === '1';
+   values.breakEvery.parentElement.firstElementChild.textContent = H(quiz ? 'every' : 'sessionMinutes');
+   values.quizRewardMax.disabled = !quiz;
+   values.quizRewardMax.parentElement.style.display = quiz ? '' : 'none';
+   values.breakMinutes.disabled = quiz;
+   values.breakMinutes.parentElement.style.display = quiz ? 'none' : '';
+   editLimit.style.display = quiz ? '' : 'none';
+   limitValue.textContent = (dailyLimit > 0 ? String(dailyLimit) : t('ks_nolimit')) + ' ›';
+   limitInput.value = String(dailyLimit);
+   limitInput.disabled = !quiz || dailyLimit < 0;
+  }
+  editLimit.onclick = editDailyLimit;
+  action.addEventListener('change', () => {
+   if (action.value === '1') {
+    action.value = sessionAction;
+    editDailyLimit();
+   } else {
+    sessionAction = '0';
+    showSessionFields();
+   }
+  });
+  showSessionFields();
+ } else {
+  values.elderReminderMinutes = numberField(form, 'reminder', k.elderReminderMinutes || 0);
+ }
+ const elders = familyKind === 'elders';
+ const desktopLocked = elders && k.desktopLock;
+ const familySelect = (label, choices, current) => {
+  const row = el('label', 'halo-row');
+  row.append(el('span', '', H(label)));
+  const input = el('select');
+  for (const [value, text] of choices) {
+   const item = el('option', '', text);
+   item.value = String(value);
+   input.append(item);
+  }
+  input.value = String(current);
+  row.append(input);
+  form.append(row);
+  return input;
+ };
+ if (!elders) {
+  const stage = k.quizStage || '';
+  values.quizStage = familySelect('stage',stage ? k.quizStages : [['',H('pick')],...k.quizStages], stage);
+  values.quizSubject = familySelect('subject', k.quizSubjects, k.quizSubject || 0);
+ }
+
+ if (elders) values.desktopLock = familySelect('desktopLock', [[0, H('desktopLockOff')], [1, H('desktopLockOn')]], k.desktopLock ? 1 : 0);
+ if (!desktopLocked) {
+  values.dockColumns = familySelect('dockCount', [[4, '4'], [5, '5'], [6, '6']],
+   (elders ? k.eldersDockColumns : k.kidsDockColumns) || 4);
+  if (elders) values.followApp = familySelect('wallpapers', [[1, H('followApp')], [0, H('mainWallpaper')]], k.followApp === false ? 0 : 1);
+ }
+ form.append(el('h2','halo-online-title',H('allowed')));const checks=el('div','halo-checks');const selected=new Set((familyKind==='kids'?k.kidsAllowed:k.eldersAllowed)||[]);for(const item of k.candidates||[]){const l=el('label');const check=el('input');check.type='checkbox';check.value=item.key;check.checked=selected.has(item.key);check.disabled=desktopLocked;l.append(check,el('span','',item.label));checks.append(l);}form.append(checks);
+ async function config(enter) {
+  if (needsPin && !kidsPin && !await authorize()) return;
+  if (!form.reportValidity()) return;
+  const body = {
+   editOnly: enter ? '0' : '1', kind: familyKind,
+   allowed: [...checks.querySelectorAll('input:checked')].map(input => input.value).join('\n'),
+   enabled: enter || k.enabled ? '1' : '0'
+  };
+  if (desktopLocked) delete body.allowed;
+  for (const [key, input] of Object.entries(values)) {
+   if (input.disabled || key === 'quizStage' && input.value === '') continue;
+   if (key === 'end') {
+    body.end = input.value ? String(Number(input.value.slice(0, 2)) * 60 + Number(input.value.slice(3))) : '0';
+   } else body[key] = input.value;
+  }
+  if (await save('api/kids/config', body)) {
+   if (enter) await save('api/kids/start', {});
+   renderFamily(true);
+  }
+ }
+ const actions = el('div', 'halo-actions');
+ const submit = el('button', 'halo-action', H('saveRules'));
+ submit.type = 'submit';
+ form.onsubmit = e => { e.preventDefault(); config(false); };
+ actions.append(submit);
+ const enter = el('button', 'halo-action secondary', H('enter'));
+ enter.type = 'button';
+ enter.onclick = () => config(true);
+ actions.append(enter);
+ if (k.active) {
+  const leave = el('button', 'halo-action secondary', H('leave'));
+  leave.type = 'button';
+  leave.onclick = async () => {
+   if (kidsActive && !kidsPin && !await authorize()) return;
+   await save('api/kids/leave', {});
+  };
+  actions.append(leave);
+ }
+ form.append(actions);
+ familyRoot.append(form);
 }
 
 function rotation(root,type){const holder=el('div','halo-inline');holder.append(el('span','',H('rotation')));const select=el('select');const key=type==='bing'?'bingMinutes':'videoMinutes';for(const [v,k]of [[0,'never'],[1440,'daily'],[-1,'onHome'],['custom','custom']]){const o=el('option','',H(k));o.value=String(v);select.append(o);}const current=state.halo[key];select.value=[0,1440,-1].includes(current)?String(current):'custom';const n=el('input');n.type='number';n.min='1';n.max='10080';n.value=String(current>0?current:60);n.style.width='90px';n.hidden=select.value!=='custom';select.onchange=()=>n.hidden=select.value!=='custom';const b=el('button','halo-action',H('confirm'));b.onclick=async()=>{if(select.value==='custom'&&!n.reportValidity())return;b.disabled=true;await save('api/halo/settings',{key,value:select.value==='custom'?n.value:select.value});b.disabled=false;};holder.append(select,n,b);root.append(holder);}
@@ -338,15 +750,95 @@ apkForm.onsubmit = async event => {
   apkInput.disabled = apkSend.disabled = false;
  }
 };
-const donation=card();donation.classList.add('halo-donation');donation.append(icon('donate'),el('h2','',H('donateTitle')),el('p','',H('donateText')),el('h3','',H('wechatPay')));const qr=el('img','halo-payment-qr');qr.src=base+'api/halo/donate-wechat.png';qr.alt=H('wechatPay');qr.loading='lazy';donation.append(qr,el('p','',H('donateInstructions')));const saveQr=el('a','halo-action',H('saveQr'));saveQr.href=qr.src;saveQr.download='HaloTV-WeChat.png';donation.append(saveQr,el('p','halo-note',H('optional')));page('donate').append(donation);
+const donation = card();
+donation.classList.add('halo-donation');
+const donationTitle = el('div', 'halo-donation-title');
+donationTitle.append(icon('donate'), el('h2', '', H('donateTitle')));
+donation.append(donationTitle, el('p', 'halo-donation-intro', H('donateText')), el('h3', '', H('wechatPay')));
+// Keep the scan field directly long-pressable; both links serve the unmodified poster.
+const paymentCode = el('img', 'halo-payment-qr');
+paymentCode.src = base + 'api/halo/donate-wechat.png?art=appreciation';
+paymentCode.alt = H('wechatPay');
+paymentCode.loading = 'lazy';
+const codeField = el('div', 'halo-code-field');
+codeField.append(paymentCode);
+const originalCode = el('a', 'halo-action secondary', H('qrOriginal'));
+originalCode.href = base + 'api/halo/wechat-appreciation.jpg';
+const saveCode = el('a', 'halo-action secondary', H('qrSave'));
+saveCode.href = originalCode.href;
+saveCode.download = 'HaloTV-WeChat-Appreciation.jpg';
+const codeActions = el('div', 'halo-code-actions');
+codeActions.append(originalCode, saveCode);
+const inWeChat = /MicroMessenger/i.test(navigator.userAgent);
+donation.append(codeField, el('p', 'halo-code-guide', H(inWeChat ? 'qrInWeChat' : 'qrInBrowser')), codeActions,
+ el('p', 'halo-note', H('optional')));
+page('donate').append(donation);
 let previewAt=0,previewUrl='',previewPending=false;
-async function refreshPreview(force=false){if(previewPending||document.hidden||tab!=='dashboard'||(!force&&Date.now()-previewAt<30000))return;previewPending=true;previewButton.setAttribute('aria-busy','true');try{const response=await fetch(base+'api/halo/home-preview.jpg',{cache:'no-store'});if(!response.ok)throw Error('preview');const blob=await response.blob();const next=URL.createObjectURL(blob);if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=next;preview.src=next;preview.hidden=false;previewAt=Date.now();previewNote.hidden=response.headers.get('X-Halo-Preview')==='desktop';previewNote.textContent=H('previewHint');}catch(e){previewNote.hidden=false;previewNote.textContent=H('retry');}finally{previewPending=false;previewButton.removeAttribute('aria-busy');}}
+async function refreshPreview(force = false) {
+ if (previewPending || document.hidden || tab !== 'dashboard' || (!force && Date.now() - previewAt < 30000)) return;
+ previewPending = true;
+ previewButton.setAttribute('aria-busy', 'true');
+ try {
+  const response = await fetch(base + 'api/halo/home-preview.jpg', {cache:'no-store'});
+  if (!response.ok) throw Error('preview');
+  const next = URL.createObjectURL(await response.blob());
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = next;
+  preview.src = next;
+  preview.hidden = false;
+  previewState.hidden = true;
+  previewAt = Date.now();
+ } catch (e) {
+  previewState.textContent = H('retry');
+  previewState.hidden = false;
+ } finally {
+  previewPending = false;
+  previewButton.removeAttribute('aria-busy');
+ }
+}
 function renderPhotos(){localPhotoGrid.replaceChildren();const photos=(state.wallpapers||[]).filter(w=>w.kind==='photo'||w.kind==='auto'||w.id==='auto');for(const wp of photos)localPhotoGrid.append(window.card(wp));if(!photos.length)localPhotoGrid.append(el('p','empty',t('empty_photos')));}
-const parents={home:'dashboard',personalize:'dashboard',desktop:'personalize',clock:'personalize',looks:'dashboard',static:'looks',live:'looks',saver:'looks',family:'dashboard',more:'dashboard',performance:'more',about:'more',diagnostics:'more',donate:'dashboard',upload:'dashboard',updateApk:'dashboard'};
-function goBack(){if(!sheet.hidden){closeSheet();return;}if(tab==='home'&&arrView!==null){arrView=null;renderArrange('back');return;}show(tab==='gallery'?(galleryType==='bing'?'static':'live'):(parents[tab]||'dashboard'));}
-show=function(next,keepScroll=false,fromHistory=false){if(!pageIds.includes(next))next='dashboard';if(tab&&tab!==next)scrolls[tab]=window.scrollY;if(tab==='gallery'&&next!=='gallery'){galleryGeneration++;galleryHost.replaceChildren();}tab=next;document.querySelectorAll('section[data-tab]').forEach(s=>s.hidden=s.dataset.tab!==next);const isHome=next==='dashboard';back.hidden=isHome;subtitle.hidden=!isHome;status.hidden=!isHome;header.classList.toggle('home',isHome);title.textContent=isHome?'HaloTV':H(({home:'apps',looks:'wallpapers',more:'moreSettings',gallery:galleryType==='bing'?'onlineImages':'onlineVideos',upload:'uploadChoose',diagnostics:'diagnosticsPage'}[next]||next));legacyBack.hidden=true;footer.hidden=!isHome;if(!fromHistory){const url='#'+next;if(keepScroll)history.replaceState({halo:next},'',url);else if(location.hash!==url)history.pushState({halo:next},'',url);}window.scrollTo(0,keepScroll?(scrolls[next]||0):0);stateJson='';render();if(next==='dashboard')refreshPreview();};
+const parents={home:'dashboard',personalize:'dashboard',desktop:'personalize',clock:'personalize',avatar:'dashboard',island:'personalize',remote:'personalize',looks:'dashboard',static:'looks',live:'looks',saver:'looks',family:'dashboard',parentQuiz:'family',more:'dashboard',performance:'more',about:'more',diagnostics:'dashboard',donate:'dashboard',upload:'dashboard',updateApk:'dashboard'};
+function goBack() {
+ if (!sheet.hidden) { closeSheet(); return; }
+ if (tab === 'home' && arrView !== null) { arrView = null; renderArrange('back'); return; }
+ const entry = history.state;
+ if (entry?.halo === tab && pageIds.includes(entry.from)) {
+  history.back();
+  return;
+ }
+ // A direct QR link has no in-app predecessor.
+ show(tab === 'gallery' ? (galleryType === 'bing' ? 'static' : 'live') : (parents[tab] || 'dashboard'), true);
+}
+show = function(next, keepScroll = false, fromHistory = false) {
+ if (!pageIds.includes(next)) next = 'dashboard';
+ const previous = tab;
+ if (previous && previous !== next) scrolls[previous] = window.scrollY;
+ if (previous === 'parentQuiz' && next !== previous) closeParentQuiz();
+ if (previous === 'gallery' && next !== 'gallery') { galleryGeneration++; galleryHost.replaceChildren(); }
+ tab = next;
+ document.querySelectorAll('section[data-tab]').forEach(section => section.hidden = section.dataset.tab !== next);
+ const isHome = next === 'dashboard';
+ header.hidden = isHome;
+ footer.hidden = !isHome;
+ main.classList.toggle('halo-home', isHome);
+ main.classList.toggle('halo-support-page', next === 'donate');
+ const titleKey = {home:'apps', avatar:'profileAvatar', looks:'wallpapers', more:'moreSettings', gallery:galleryType === 'bing' ? 'onlineImages' : 'onlineVideos',
+  upload:'uploadChoose', diagnostics:'diagnosticsPage', donate:'supportAuthor'}[next] || next;
+ title.textContent = H(titleKey);
+ legacyBack.hidden = true;
+ if (!fromHistory) {
+  const url = '#' + next;
+  if (keepScroll) history.replaceState(history.state?.halo === next ? history.state : {halo:next}, '', url);
+  else if (location.hash !== url) history.pushState({halo:next, from:previous}, '', url);
+ }
+ window.scrollTo(0, keepScroll ? (scrolls[next] || 0) : 0);
+ stateJson = '';
+ render();
+ if (isHome) refreshPreview();
+ if (next === 'parentQuiz' && (next !== previous || !parentEditor)) openParentQuiz();
+};
 window.addEventListener('popstate',()=>{if(!sheet.hidden)closeSheet();show(location.hash.slice(1)||'dashboard',true,true);});
-render=function(){if(!state)return;const json=JSON.stringify(state);if(json===stateJson)return;stateJson=json;if(tab==='home'){renderInputs();renderArrange(false);legacyBack.hidden=true;}if(tab==='static')renderPhotos();if(tab==='live'||tab==='saver')renderScreensaver();if(tab==='clock')renderMore();renderSettings();if(tab==='family')renderFamily(false);status.textContent=H('deviceConnected');status.classList.remove('offline');};
+render=function(){if(!state)return;const json=JSON.stringify(state);if(json===stateJson)return;stateJson=json;if(tab==='home'){renderInputs();renderArrange(false);legacyBack.hidden=true;}if(tab==='static')renderPhotos();if(tab==='live'||tab==='saver')renderScreensaver();if(tab==='clock')renderMore();if(tab==='avatar')renderAvatar();renderSettings();if(tab==='family')renderFamily(false);status.textContent=H('deviceConnected');status.classList.remove('offline');};
 let refreshing=false;
 refresh=async function(){const active=document.activeElement;if(refreshing||document.hidden||(active&&/^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)))return;refreshing=true;try{state=await api('api/state');render();status.textContent=H('deviceConnected');status.classList.remove('offline');}catch(e){status.textContent=H('deviceOffline');status.classList.add('offline');}finally{refreshing=false;}};
 show(pageIds.includes(haloInitialTab)?haloInitialTab:'dashboard',true);render();

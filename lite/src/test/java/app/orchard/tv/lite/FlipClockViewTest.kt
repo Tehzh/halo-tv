@@ -61,4 +61,34 @@ class FlipClockViewTest {
             clock.draw(canvas)
         } finally { bitmap.recycle() }
     }
+
+    @Test fun legacyRasterDrawsEveryCardAt1080pAnd4kAndKeepsTheFlipVisible() {
+        val clock = FlipClockView(RuntimeEnvironment.getApplication(), outlineLargeDigits = true)
+        for ((width, height) in listOf(1920 to 1080, 3840 to 2160)) {
+            clock.layout(0, 0, width, height)
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            try {
+                fun checkFrame(progress: Float) {
+                    org.robolectric.util.ReflectionHelpers.setField(clock, "progress", progress)
+                    clock.draw(Canvas(bitmap))
+                    for (center in listOf(0.18f, 0.39f, 0.61f, 0.82f)) {
+                        val pixels = ((width * (center - 0.05f)).toInt()..(width * (center + 0.05f)).toInt() step 6).sumOf { x ->
+                            ((height * 0.26f).toInt()..(height * 0.64f).toInt() step 6).count { y ->
+                                android.graphics.Color.red(bitmap.getPixel(x, y)) > 215
+                            }
+                        }
+                        assertTrue("blank card at $center for ${width}x$height (progress $progress)", pixels > 100)
+                    }
+                }
+                clock.setContents("1259", "Date", "59")
+                checkFrame(1f)
+                clock.setContents("1300", "Date", "00")
+                checkFrame(0.25f)
+                checkFrame(0.75f)
+                checkFrame(1f)
+            } finally {
+                bitmap.recycle()
+            }
+        }
+    }
 }

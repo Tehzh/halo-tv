@@ -49,6 +49,9 @@ internal object ResumableDownload {
                     val encoding = c.getHeaderField("Content-Encoding")
                     if (!encoding.isNullOrBlank() && !encoding.equals("identity", true)) throw InvalidResponse("encoded response")
                     val responseTag = c.getHeaderField("ETag")?.trim()?.takeIf { it.startsWith('"') && it.endsWith('"') && !it.startsWith("W/") }
+                    if (code == 416 && from > 0 && from == expectedTotal && from <= maxBytes &&
+                        c.url.toExternalForm() == entityUrl && responseTag == validator &&
+                        c.getHeaderField("Content-Range") == "bytes */$from") return
                     val append = from > 0 && code == HttpURLConnection.HTTP_PARTIAL
                     val length = c.contentLength.toLong()
                     val total: Long

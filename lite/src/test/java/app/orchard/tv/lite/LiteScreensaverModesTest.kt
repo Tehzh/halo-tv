@@ -1,6 +1,12 @@
 package app.orchard.tv.lite
 
+import android.os.Looper
+import android.widget.VideoView
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.LooperMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -14,6 +20,7 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
+@LooperMode(LooperMode.Mode.PAUSED)
 class LiteScreensaverModesTest {
     @Before @After fun resetWallpaperContext() {
         Wallpapers::class.java.getDeclaredField("app").apply { isAccessible = true }.set(Wallpapers, null)
@@ -32,6 +39,38 @@ class LiteScreensaverModesTest {
         Wallpapers.chooseScreensaver(ScreensaverMode.OnlinePictures)
         assertEquals("bing_online", prefs.getString("screensaver", null))
         assertEquals(ScreensaverMode.OnlinePictures, ScreensaverMode.of(prefs.getString("screensaver", null)))
+    }
+
+    @Test fun videoSaverShowsItsSurfaceBeforeScanAndFallsBackForAnEmptyLibrary() {
+        val app = RuntimeEnvironment.getApplication()
+        Ui.init(app)
+        LiteSettings.init(app)
+        val loader = Executors.newSingleThreadExecutor()
+        val saver = SaverView(app, ScreensaverMode.Videos, null, loader)
+        try {
+            assertTrue(saver.getChildAt(0) is VideoView)
+            loader.submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(saver.getChildAt(0) is FlipClockView)
+        } finally {
+            saver.release()
+        }
+    }
+
+    @Test fun leavingBeforeVideoLibraryResultDoesNotStartTheClockOrPlay() {
+        val app = RuntimeEnvironment.getApplication()
+        Ui.init(app)
+        LiteSettings.init(app)
+        val loader = Executors.newSingleThreadExecutor()
+        val saver = SaverView(app, ScreensaverMode.Videos, null, loader)
+        try {
+            loader.submit {}.get(5, TimeUnit.SECONDS)
+            saver.release()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(saver.getChildAt(0) is VideoView)
+        } finally {
+            saver.release()
+        }
     }
 
     @Test fun onlineSlideshowIgnoresLocalChoiceAndKeepsCachedPicturesOffline() {

@@ -162,25 +162,45 @@ internal object QuizBank {
                 add(QuizQuestion("${numbers[a]} × ${numbers[b]} = ?", listOf(answer, answer + 1, answer + 2, answer + 3).map(Int::toString), setOf(0), 2, if (a <= 6 && b <= 6) 3 else 4, 2))
             }
         }
-        listOf(poetry + extraPoetry + extraPoetryOlder, math + arithmetic, english + extraEnglish + englishNumbers, multi, judgment)
+        listOf(
+            poetry + extraPoetry + extraPoetryOlder + QuizTopics.introPoetry(),
+            math + arithmetic + QuizTopics.introMath(),
+            english + extraEnglish + englishNumbers + QuizTopics.introEnglish(),
+            multi + judgment,
+            QuizTopics.life() + QuizTopics.logic() + QuizTopics.science(),
+        )
     }
 
     internal fun inventory(): List<QuizQuestion> = groups.flatten()
 
-    fun round(seen: Set<String>, rng: Random = Random.Default, stage: Int = 0, subject: Int = 0): List<QuizQuestion> {
+    fun round(seen: Set<String>, rng: Random = Random.Default, stage: Int = 0, subject: Int = 0, parentQuestions: List<QuizQuestion> = emptyList()): List<QuizQuestion> {
+        if (parentQuestions.isNotEmpty()) {
+            val (fresh, used) = parentQuestions.partition { it.prompt !in seen }
+            val family = (fresh.shuffled(rng) + used.shuffled(rng)).take(5)
+            if (family.size == 5) return family.mapIndexed { n, q -> shuffle(q, rng.nextInt(q.choices.size), rng) }
+            val prompts = family.mapTo(HashSet()) { it.prompt }
+            val supplement = round(seen + prompts, rng, stage, subject).filter { it.prompt !in prompts }.toMutableList()
+            if (supplement.size + family.size < 5) {
+                prompts.addAll(supplement.map { it.prompt })
+                supplement += inventory().filter { (stage == 0 || it.stage == 0 || it.stage == stage) &&
+                    (subject == 0 || it.subject == subject) && prompts.add(it.prompt) }.shuffled(rng)
+            }
+            return (family + supplement.take(5 - family.size)).shuffled(rng).mapIndexed { n, q -> shuffle(q, rng.nextInt(q.choices.size), rng) }
+        }
+        val slotOffset = rng.nextInt(60)
         val eligible = groups.map { g -> g.filter { (stage == 0 || it.stage == 0 || it.stage == stage) && (subject == 0 || it.subject == subject) } }.filter { it.isNotEmpty() }
         if (stage != 0 || subject != 0) {
-            val pool = eligible.flatten().distinctBy { it.prompt }
-            require(pool.size >= 5)
+            val preferred = eligible.flatten().distinctBy { it.prompt }
+            val pool = if (preferred.size >= 5) preferred else (preferred + inventory()).distinctBy { it.prompt }.take(5)
             val unseen = pool.filter { it.prompt !in seen }.shuffled(rng)
             val chosen = (unseen + pool.filter { it.prompt in seen }.shuffled(rng)).take(5)
-            return chosen.mapIndexed { index, q -> shuffle(q, index, rng) }.shuffled(rng)
+            return chosen.mapIndexed { index, q -> shuffle(q, index + slotOffset, rng) }.shuffled(rng)
         }
         return eligible.mapIndexed { index, group ->
         val unused = group.filter { it.prompt !in seen }
         // Exhaustion is explicit: recycle a category only after every question in it was used.
         val q = (unused.ifEmpty { group }).random(rng)
-        shuffle(q, index, rng)
+        shuffle(q, index + slotOffset, rng)
     }.shuffled(rng)
     }
 
@@ -188,7 +208,7 @@ internal object QuizBank {
         val order = q.choices.indices.shuffled(rng).toMutableList()
         if (q.answers.size == 1) {
             // Spread correct positions within every round as well as randomizing their text.
-            val target = (index + rng.nextInt(2)) % order.size
+            val target = index % order.size
             val correctAt = order.indexOf(q.answers.single())
             val swap = order[target]; order[target] = order[correctAt]; order[correctAt] = swap
         }

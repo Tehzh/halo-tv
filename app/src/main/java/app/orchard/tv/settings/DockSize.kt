@@ -9,5 +9,6 @@ object DockSize {
     fun gap(columns: Int, value: Int) = (when (columns) { 4 -> 34f; 6 -> 24f; else -> 28f }) * scale(value)
     fun tileWidth(screenWidth: Float, columns: Int, value: Int): Float =
         (screenWidth - 172f - gap(columns, DEFAULT) * (columns - 1)) / columns * scale(value)
+    fun cornerScale(width: Float): Float = (width / tileWidth(960f, 5, DEFAULT)).coerceIn(1f, 1.32f)
     fun margin(screenWidth: Float, value: Int) = (screenWidth - (screenWidth - 172f) * scale(value)) / 2f
 }

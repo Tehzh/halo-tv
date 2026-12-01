@@ -16,11 +16,47 @@ internal object UsageFront {
     const val MOVE_TO_FOREGROUND = 1 // UsageEvents.Event.MOVE_TO_FOREGROUND / ACTIVITY_RESUMED
     const val MOVE_TO_BACKGROUND = 2 // UsageEvents.Event.MOVE_TO_BACKGROUND / ACTIVITY_PAUSED
 
+    /**
+     * Margin above wall-clock "now" when discarding events from a future-dated bucket: an event
+     * stamped during the Binder query is kept, while stale future timestamps are dropped.
+     */
+    const val FUTURE_SLACK_MS = 5_000L
+
+    /**
+     * Reads usage events from [begin] onward without capping the query at [now].
+     *
+     * In AOSP's UserUsageStatsService.queryStats, the in-memory daily stats bucket is included
+     * only when `endTime > currentStats.beginTime`. When a TV's usage-stats database has a
+     * future-dated active bucket (seen on Xiaomi MiTV-MFTR0, Android 14, OS3.0.17.0.UFTMATV, with
+     * an in-memory daily bucket dated 2027-12-15 while wall-clock time was 2026-11-22), new events
+     * are still recorded into that bucket with real timestamps, but `queryEvents(begin, now)` skips
+     * the in-memory bucket completely and returns empty. Passing [Long.MAX_VALUE] satisfies AOSP's
+     * `validRange` (`beginTime <= currentTime && beginTime < endTime`) and includes the in-memory
+     * bucket; callers then discard events stamped past `now + FUTURE_SLACK_MS`. Falls back to
+     * `endTime = now` in case a firmware rejects future end times.
+     */
+    fun queryEvents(usm: UsageStatsManager, begin: Long, now: Long): UsageEvents? =
+        queryEvents(begin, now, usm::queryEvents, UsageEvents::hasNextEvent)
+
+    internal inline fun <T> queryEvents(
+        begin: Long,
+        now: Long,
+        query: (Long, Long) -> T?,
+        hasNext: (T) -> Boolean,
+    ): T? {
+        val start = begin.coerceAtLeast(0L)
+        val events = try { query(start, Long.MAX_VALUE) } catch (_: IllegalArgumentException) { null }
+        if (events != null && hasNext(events)) return events
+        return query(start, now)
+    }
+
     data class Front(val pkg: String, val cls: String, val at: Long, val closed: Boolean)
 
-    fun read(context: Context, now: Long, lookbackMs: Long, settleMs: Long = 0): Front? = runCatching {
-        val events = context.getSystemService<UsageStatsManager>()?.queryEvents(now - lookbackMs, now) ?: return null
-        val picker = Picker()
+    fun read(context: Context, now: Long, lookbackMs: Long, settleMs: Long = 0,
+             latestEventAt: Long = now + FUTURE_SLACK_MS): Front? = runCatching {
+        val usm = context.getSystemService<UsageStatsManager>() ?: return null
+        val events = queryEvents(usm, now - lookbackMs, now) ?: return null
+        val picker = Picker(latestEventAt)
         val event = UsageEvents.Event()
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
@@ -29,11 +65,17 @@ internal object UsageFront {
         picker.result(now, settleMs)
     }.getOrNull()
 
-    class Picker {
+    class Picker(private val maxAt: Long = Long.MAX_VALUE) {
         private var front: Front? = null
         private var pausedAt: Long? = null
+        var skippedFuture: Boolean = false
+            private set
 
         fun add(type: Int, pkg: String, cls: String?, at: Long) {
+            if (at > maxAt) {
+                skippedFuture = true
+                return
+            }
             if (cls == null) return
             val f = front
             when (type) {
@@ -42,7 +84,7 @@ internal object UsageFront {
                     front = Front(pkg, cls, at, closed = false)
                     pausedAt = null
                 }
-                MOVE_TO_BACKGROUND -> if (f != null && f.pkg == pkg && f.cls == cls && at >= f.at) {
+                MOVE_TO_BACKGROUND -> if (f != null && f.pkg == pkg && f.cls == cls && at >= (pausedAt ?: f.at)) {
                     front = f.copy(closed = true)
                     pausedAt = at
                 }

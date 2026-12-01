@@ -11,7 +11,7 @@
     <string name="island_access">Доступ до сповіщень</string>
     <string name="island_access_on">Дозволено</string>
     <string name="island_access_off">Не дозволено</string>
-    <string name="island_access_hint">Дозвольте HaloTV доступ до сповіщень. Острів показує відтворення лише з вибраного застосунку з підтримкою медіасеансів.</string>
+    <string name="island_access_hint">Дозвольте HaloTV доступ до сповіщень. Острів показує стан відтворення з вибраних застосунків із підтримкою медіасеансів.</string>
     <string name="island_access_manual">У налаштуваннях телевізора знайдіть доступ до сповіщень у розділі спеціального доступу. Якщо такого пункту немає, музика залишиться прихованою.</string>
     <string name="island_transfers">Фото й відео з телефона</string>
     <string name="island_updates">Завантаження оновлень</string>
@@ -26,4 +26,7 @@
     <string name="island_position_center">Вгорі по центру</string>
     <string name="island_position_right">Вгорі праворуч</string>
     <string name="island_position_left">Унизу ліворуч</string>
+    <string name="island_sources_selected">Вибрано застосунків: %1$d</string>
+    <string name="island_sources_hint">Можна вибрати кілька застосунків. Пріоритет має музика, що відтворюється.</string>
+    <string name="island_sources_done">Готово</string>
 </resources>

@@ -18,10 +18,9 @@ object Weather {
     private const val REFRESH_MS = 60 * 60 * 1000L
     private const val RETRY_MS = 3 * 60 * 1000L
     private const val RELOCATE_MS = 24 * 60 * 60 * 1000L
-    private const val STALE_MS = 24 * 60 * 60 * 1000L
     private const val NONE = Int.MIN_VALUE
 
-    enum class Kind { Clear, PartlyCloudy, Cloudy, Fog, Rain, Snow, Thunder }
+    enum class Kind { Clear, PartlyCloudy, Cloudy, Fog, Rain, Snow, Thunder, Unknown }
     class Now(val celsius: Int, val kind: Kind, val day: Boolean, val high: Int?, val low: Int?)
 
     @Volatile var now: Now? = null; private set
@@ -32,6 +31,8 @@ object Weather {
     private lateinit var prefs: SharedPreferences
     private lateinit var app: Context
     private var lastAttempt = 0L
+    private var failures = 0
+    private val retryDelay get() = (RETRY_MS shl (failures - 1).coerceIn(0, 5)).coerceAtMost(REFRESH_MS)
     private var failed = false
     private var fetching = false
     private val locationLock = Any()
@@ -44,7 +45,7 @@ object Weather {
         prefs = app.getSharedPreferences("weather", Context.MODE_PRIVATE)
         place = prefs.getString("place", null)
         chosen = prefs.getBoolean("chosen", false)
-        if (System.currentTimeMillis() - prefs.getLong("fetched_at", 0) < STALE_MS) {
+        if (WeatherCache.fresh(prefs)) {
             val kind = runCatching { Kind.valueOf(prefs.getString("kind", null) ?: "") }.getOrNull()
             if (kind != null) now = Now(
                 prefs.getInt("celsius", 0), kind, prefs.getBoolean("day", true),
@@ -59,7 +60,7 @@ object Weather {
         val expected = synchronized(locationLock) {
             if (fetching) return
             val since = android.os.SystemClock.elapsedRealtime() - lastAttempt
-            if (!force && lastAttempt != 0L && since < REFRESH_MS && !(failed && (since >= RETRY_MS || networkUp))) return
+            if (!force && lastAttempt != 0L && since < REFRESH_MS && !(failed && (since >= retryDelay || networkUp))) return
             lastAttempt = android.os.SystemClock.elapsedRealtime().coerceAtLeast(1L)
             fetching = true
             locationRevision
@@ -70,12 +71,15 @@ object Weather {
                     val reason = if (it is ForecastRequest.Status) it.message else it.javaClass.simpleName
                     Log.w(TAG, "weather unavailable: $reason")
                 }.getOrNull()
+                var changed = false
                 val retry = synchronized(locationLock) {
                     fetching = false
                     if (locationRevision != expected) true
                     else {
                         failed = reading == null
+                        failures = if (failed) (failures + 1).coerceAtMost(6) else 0
                         if (reading != null) {
+                            changed = true
                             now = reading
                             place = prefs.getString("place", null)
                             prefs.edit()
@@ -83,12 +87,17 @@ object Weather {
                                 .putInt("celsius", reading.celsius).putString("kind", reading.kind.name).putBoolean("day", reading.day)
                                 .putInt("high", reading.high ?: NONE).putInt("low", reading.low ?: NONE)
                                 .apply()
+                        } else if (!WeatherCache.fresh(prefs)) {
+                            val located = prefs.getString("place", null)
+                            changed = now != null || place != located
+                            now = null
+                            place = located
                         }
                         false
                     }
                 }
                 if (retry) refreshIfStale(run, force = true, done = done)
-                else if (reading != null) done()
+                else if (changed) done()
             })
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             synchronized(locationLock) { fetching = false; failed = true }
@@ -101,22 +110,26 @@ object Weather {
         if (!prefs.getBoolean("chosen", false) && (!lat.isFinite() || !lon.isFinite() || lat !in -90f..90f || lon !in -180f..180f || System.currentTimeMillis() - prefs.getLong("located_at", 0) > RELOCATE_MS)) {
             val guess = locate()
             if (guess != null) {
-            lat = guess.lat
-            lon = guess.lon
-            // The services name the city in English ("Shangqiu"); in China, say it as the TV's owner would.
-            val city = guess.city
-            val zh = city?.takeIf { guess.cn && Locale.getDefault().language == "zh" }
-                ?.let {
-                    // Else the main listed place at ipinfo's point (the full app's issue #1195).
-                    runCatching {
-                        (Cities.near(app, it, lat.toDouble(), lon.toDouble(), km = 80.0, ascii = true)
-                            ?: Cities.mainNear(app, lat.toDouble(), lon.toDouble(), km = 20.0))?.name
-                    }.getOrNull()
+                lat = guess.lat
+                lon = guess.lon
+                // The services name the city in English ("Shangqiu"); in China, say it as the TV's owner would.
+                val city = guess.city
+                val matched = city?.takeIf { guess.cn && Locale.getDefault().language == "zh" }
+                    ?.let {
+                        // Else the main listed place at ipinfo's point (the full app's issue #1195).
+                        runCatching {
+                            (Cities.near(app, it, lat.toDouble(), lon.toDouble(), km = 80.0, ascii = true)
+                                ?: Cities.mainNear(app, lat.toDouble(), lon.toDouble(), km = 20.0))
+                        }.getOrNull()
+                    }
+                // The forecast and the translated place refer to the same point.
+                if (matched != null) {
+                    lat = matched.lat.toFloat()
+                    lon = matched.lon.toFloat()
                 }
-            synchronized(locationLock) {
-                if (locationRevision == expected) prefs.edit().putFloat("lat", lat).putFloat("lon", lon).putString("place", zh ?: city)
-                    .putLong("located_at", System.currentTimeMillis()).apply()
-            }
+                synchronized(locationLock) {
+                    if (locationRevision == expected) WeatherCache.storeLocatedCity(prefs, lat, lon, matched?.name ?: city)
+                }
             }
         }
         if (!lat.isFinite() || !lon.isFinite()) {
@@ -128,7 +141,7 @@ object Weather {
         val current = json.getJSONObject("current")
         val daily = json.optJSONObject("daily")
         fun today(key: String) = daily?.optJSONArray(key)?.optDouble(0)?.takeIf { !it.isNaN() }?.roundToInt()
-        return Now(current.getDouble("temperature_2m").roundToInt(), kindOf(current.getInt("weather_code")), current.optInt("is_day", 1) == 1,
+        return Now(current.getDouble("temperature_2m").roundToInt(), kindOf(current.optInt("weather_code", -1)), current.optInt("is_day", 1) == 1,
             today("temperature_2m_max"), today("temperature_2m_min"))
     }
 
@@ -144,10 +157,7 @@ object Weather {
             ?: runCatching {
                 val q = java.net.URLEncoder.encode(name.trim(), "UTF-8")
                 val results = JSONObject(get("https://geocoding-api.open-meteo.com/v1/search?name=$q&count=10&language=zh&format=json")).optJSONArray("results")
-                val all = (0 until (results?.length() ?: 0)).map { results!!.getJSONObject(it) }
-                // Towns before villages of the same name.
-                val best = all.firstOrNull { it.optString("feature_code").startsWith("PPLA") || it.optString("feature_code") == "PPLC" } ?: all.firstOrNull()
-                best?.let { Triple(it.getDouble("latitude"), it.getDouble("longitude"), it.optString("name").ifBlank { name.trim() }) }
+                Cities.geocoded(results, name.trim())
             }.onFailure { Log.w(TAG, "could not look up $name", it) }.getOrNull()
             ?: return false
         synchronized(locationLock) {
@@ -166,8 +176,10 @@ object Weather {
     fun useNetworkLocation() {
         synchronized(locationLock) {
             locationRevision++; cityRequest++
-            prefs.edit().putBoolean("chosen", false).remove("lat").remove("lon").remove("located_at").commit()
+            WeatherCache.resetToNetwork(prefs)
             chosen = false
+            now = null
+            place = null
         }
     }
 
@@ -179,10 +191,10 @@ object Weather {
         45, 48 -> Kind.Fog
         in 71..77, 85, 86 -> Kind.Snow
         in 95..99 -> Kind.Thunder
-        else -> Kind.Rain
+        in 51..67, in 80..82 -> Kind.Rain
+        else -> Kind.Unknown
     }
 
-    /** Old Androids do not trust the Let's Encrypt root these hosts use; they answer the same over plain HTTP. */
     private class Guess(val lat: Float, val lon: Float, val city: String?, val cn: Boolean)
 
     /**
@@ -207,13 +219,7 @@ object Weather {
         return null
     }
 
-    /** Plain HTTP after a TLS failure or a handshake that never answers, as the full app (#1576). */
-    private fun get(url: String): String = try {
-        Net.text(url)
-    } catch (e: java.io.IOException) {
-        if (e !is SSLException && e !is java.net.SocketTimeoutException) throw e
-        Net.text(url.replaceFirst("https://", "http://"))
-    }
+    private fun get(url: String): String = Net.text(url)
 
     /** The clock's weather line: glyph, temperature, and "place · condition · high low", as the full app's. */
     fun line(context: Context): WeatherLine? {
@@ -225,6 +231,7 @@ object Weather {
             Kind.Fog -> Glyph.CloudFog
             Kind.Rain -> Glyph.CloudRain
             Kind.Snow -> Glyph.CloudSnow
+            Kind.Unknown -> Glyph.Cloud
             Kind.Thunder -> Glyph.CloudBolt
         }
         val condition = context.getString(when (w.kind) {
@@ -234,6 +241,7 @@ object Weather {
             Kind.Fog -> R.string.weather_fog
             Kind.Rain -> R.string.weather_rain
             Kind.Snow -> R.string.weather_snow
+            Kind.Unknown -> R.string.weather_unknown
             Kind.Thunder -> R.string.weather_thunder
         })
         val range = if (w.high != null && w.low != null) context.getString(R.string.weather_high_low, w.high, w.low) else null

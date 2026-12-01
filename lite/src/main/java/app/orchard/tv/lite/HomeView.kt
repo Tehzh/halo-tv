@@ -38,11 +38,13 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
         fun openControlCenter()
         fun openWallpaperSettings()
         fun openNetworkSettings()
+        fun activateShortcut(shortcut: DesktopShortcut)
         fun startSaver()
         /** [key] was moved onto the slot [target] held before the move. */
         fun moved(key: String, target: String)
         /** Home went down into the grid (the frosted background) or back to the top row. */
         fun inGrid(grid: Boolean)
+        fun ambientTileChanged(tile: Bitmap?) {}
         /** A minute has turned while Home is up. */
         fun minute() {}
     }
@@ -55,12 +57,48 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
     private val shelfName = TextView(context)
     private val slidingFocus = ClassicFocusView(context)
     val clock = HaloClockView(context)
-    val pill = StatusPill(context)
-    /** The pill, and the small clock beside it when it is on the right. */
+    private var lastAmbientTile: Bitmap? = null
+    private var wallpaperSamples = arrayOfNulls<Int>(4)
+    private var followAppSample: Int? = null
+
+    fun setWallpaperSamples(picture: Bitmap?) {
+        wallpaperSamples = Array(4) { DesktopText.sample(picture, it) }
+        updateWallpaperInk()
+    }
+
+    fun setFollowAppSample(sample: Int?) {
+        followAppSample = sample
+        updateWallpaperInk()
+    }
+
+    private fun updateWallpaperInk() {
+        val sample = if (Kids.elderHome && Kids.desktop.followApp) followAppSample else wallpaperSamples[clockPosition]
+        val ink = DesktopText.ink(LiteSettings.desktopTextColor, sample)
+        clock.ink = ink
+        shelfName.setTextColor(ink)
+    }
+
+    private val clockPosition get() = if (Kids.elderHome) 2 else LiteSettings.clockPosition
+    private val settingsPosition get() = if (Kids.elderHome) 2 else LiteSettings.settingsIconPosition
+    private val settingsVisibility get() = if (Kids.elderHome) 0 else LiteSettings.settingsIconVisibility
+
+    private val pill = StatusPill(context)
+    private var shortcuts: List<DesktopShortcut> = emptyList()
+    private var barNetwork: NetStatus? = null
+    val ethernet: Boolean get() = barNetwork?.glyph == Glyph.Ethernet
+
+    fun setBarNetwork(status: NetStatus) {
+        barNetwork = status
+        val index = shortcuts.indexOf(DesktopShortcut.Network)
+        if (index >= 0) (topRight.getChildAt(index) as StatusPill).updateNetwork(status)
+    }
+
+    private var selectedShortcut: DesktopShortcut? = null
+    /** Desktop shortcuts in selection order; the settings gear is always the last button. */
     val topRight = LinearLayout(context)
     private val press = Press()
-    /** Tile or pill where the current Menu key press began. */
-    private var menuPressedAt: Int? = null
+    /** Physical shortcut key held on Home. Focus changes cancel its pending action. */
+    private var shortcutKeyDown: Int? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private var lastCompactCorners = false
@@ -74,16 +112,18 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
     /** Keep only a single expiry callback; app navigation never restarts the fade. */
     fun setIconActive(active: Boolean) {
         iconActive = active
+        if (!active) cancelInput()
         configureSettingsIcon(reset = active)
     }
 
     fun setIconCovered(covered: Boolean) {
         iconCovered = covered
+        if (covered) cancelInput()
         updateSettingsIcon()
     }
 
     private fun configureSettingsIcon(reset: Boolean = false) {
-        val mode = LiteSettings.settingsIconVisibility
+        val mode = settingsVisibility
         if (reset || iconMode != mode) {
             iconMode = mode
             iconUntil = if (mode == 1) android.os.SystemClock.uptimeMillis() + 5000 else 0
@@ -92,22 +132,23 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
     }
 
     private fun wakeSettingsIcon() {
-        iconUntil = android.os.SystemClock.uptimeMillis() + if (LiteSettings.settingsIconVisibility == 2) 1000 else 5000
+        iconUntil = android.os.SystemClock.uptimeMillis() + if (settingsVisibility == 2) 1000 else 5000
         updateSettingsIcon()
     }
 
     private fun updateSettingsIcon() {
         handler.removeCallbacks(iconHide)
-        val mode = LiteSettings.settingsIconVisibility
+        val mode = settingsVisibility
         val remaining = iconUntil - android.os.SystemClock.uptimeMillis()
-        val shown = iconActive && !iconCovered && !grid && (mode == 0 || remaining > 0)
+        val shown = iconActive && !iconCovered && !grid && (mode == 0 || remaining > 0 || focus == PILL)
         val target = if (shown) 1f else 0f
         if (iconTarget != target) {
             iconTarget = target
-            pill.animate().cancel()
+            for (i in 0 until topRight.childCount) topRight.getChildAt(i).isClickable = shown
+            topRight.animate().cancel()
             if (iconActive && !iconCovered && !grid && mode == 1 && smooth) {
-                pill.animate().alpha(target).setDuration(if (shown) 180 else 1200).start()
-            } else pill.alpha = target
+                topRight.animate().alpha(target).setDuration(if (shown) 180 else 1200).start()
+            } else topRight.alpha = target
         }
         if (iconActive && !iconCovered && !grid && mode != 0 && remaining > 0) handler.postDelayed(iconHide, remaining)
     }
@@ -186,7 +227,7 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
         topRight.gravity = Gravity.CENTER_VERTICAL
         topRight.clipChildren = false
         topRight.addView(pill)
-        pill.setOnClickListener { if (!moving) { press.reset(); menuPressedAt = null; focus = PILL; showFocus(animate = true); host.openControlCenter() } }
+        wireButton(pill, null)
         addView(topRight, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.TOP).apply {
             topMargin = Ui.pxi(28f)
             rightMargin = Ui.pxi(MARGIN)
@@ -205,25 +246,64 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
         applySettings()
     }
 
+    private fun wireButton(button: StatusPill, shortcut: DesktopShortcut?) {
+        button.contentDescription = context.getString(shortcut?.label ?: R.string.cc_title)
+        button.setOnClickListener {
+            if (!moving && iconActive && !iconCovered && !grid && iconTarget > 0f) {
+                cancelInput()
+                focus = PILL
+                selectedShortcut = shortcut
+                showFocus(animate = true)
+                activateBar()
+            }
+        }
+        button.isClickable = iconTarget > 0f
+    }
+
+    private fun cancelInput() {
+        press.reset()
+        shortcutKeyDown = null
+    }
+
+    private fun updateBar() {
+        val next = if (Kids.active) emptyList() else LiteSettings.desktopShortcuts
+        if (shortcuts == next) return
+        shortcuts = next
+        if (selectedShortcut !in shortcuts) selectedShortcut = null
+        topRight.removeAllViews()
+        for (shortcut in shortcuts) {
+            val button = StatusPill(context, shortcut.glyph)
+            if (shortcut == DesktopShortcut.Network) barNetwork?.let(button::updateNetwork)
+            wireButton(button, shortcut)
+            topRight.addView(button)
+        }
+        topRight.addView(pill)
+    }
+
+    private fun activateBar() {
+        val action = selectedShortcut
+        if (action == null || Kids.active) host.openControlCenter() else host.activateShortcut(action)
+    }
+
     /**
      * Takes up the choices in Personalize: the layout, the plate, the names, the clock and the
      * focus style. Cheap enough to call after any of them changes.
      */
     fun applySettings() {
-        press.reset()
+        cancelInput()
+        updateBar()
         configureSettingsIcon()
-        shelfName.setTextColor(when (LiteSettings.desktopTextColor) {
-            1 -> 0xFF252A30.toInt(); 2 -> 0xFF000000.toInt(); else -> Ui.WHITE
-        })
+        updateWallpaperInk()
         slidingFocus.invalidate()
         if (lastCompactCorners != LiteSettings.compactDockCorners) {
             lastCompactCorners = LiteSettings.compactDockCorners
             plate.rebake()
             tiles.forEach { it.invalidate() }
         }
-        val position = LiteSettings.clockPosition
-        clock.large = LiteSettings.largeClock && position != 3
-        clock.sizeMode = LiteSettings.clockSizeMode
+        val position = clockPosition
+        clock.essentialsOnly = Kids.elderHome
+        clock.large = (Kids.elderHome || LiteSettings.largeClock) && position != 3
+        clock.sizeMode = if (Kids.elderHome) 2 else LiteSettings.clockSizeMode
         clock.alignEnd = position == 1
         clock.alignCenter = position == 2
         clock.compactStatus = position == 3
@@ -251,11 +331,11 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
         // Keep translated rows inside their parent's touchable bounds (#1094, Mi TV 2).
         val layerHeight = Ui.screenH * 2 + Ui.pxi(PITCH) * rows
         if (layer.layoutParams.height < layerHeight) layer.layoutParams = layer.layoutParams.apply { height = layerHeight }
-        oneRow = LiteSettings.oneRowHome || rows <= 1
-        peek = LiteSettings.peekNextRow
-        hasPlate = LiteSettings.homePlate && apps.isNotEmpty()
+        oneRow = Kids.elderHome || LiteSettings.oneRowHome || rows <= 1
+        peek = !Kids.elderHome && LiteSettings.peekNextRow
+        hasPlate = (Kids.elderHome || LiteSettings.homePlate) && apps.isNotEmpty()
         // Match the full app: selected-only keeps the original compact plate, without a caption band.
-        plateNames = LiteSettings.showAllNames && LiteSettings.homePlate
+        plateNames = LiteSettings.showAllNames && hasPlate
         firstGap = if (plateNames) PLATE_NAME_ROOM else 0f
         shelfRows = if (oneRow) 1 else 2
         // The full app's GridMetrics: two rows laid from the bottom up, on one plate closer
@@ -264,7 +344,7 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
         shelfSecond = if (hasPlate && !plateNames) TILE_H + SHELF_ROW_GAP else PITCH
         val twoRowFit = canvasH - (if (hasPlate) PLATE_MARGIN_BOTTOM + PLATE_PAD_V + firstGap else ROW_NAME_ROOM) - shelfSecond - TILE_H
         val platePad = if (hasPlate) PLATE_PAD_V else 0f
-        val clockCeiling = if (LiteSettings.clockPosition == 0 && LiteSettings.settingsIconPosition == 0)
+        val clockCeiling = if (clockPosition == 0 && settingsPosition == 0)
             LEFT_CLOCK_MIN_Y else CLOCK_Y
         val newClockY = if (oneRow || !LiteSettings.largeClock) clockCeiling else
             (twoRowFit - platePad - LARGE_CLOCK_H).coerceIn(
@@ -278,11 +358,7 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
         }
         shelfLift = if (oneRow) 0f else topRowY - twoRowFit
         clockY = newClockY
-        (clock.layoutParams as? LayoutParams)?.let { params ->
-            val top = Ui.pxi(clockTop(LiteSettings.clockPosition))
-            if (params.topMargin != top) clock.layoutParams = params.apply { topMargin = top }
-        }
-        positionSettingsIcon()
+        positionDesktopHeader()
         // The plate holds both rows in two-row mode, as in the full app.
         val plateH = TILE_H + 2 * PLATE_PAD_V + firstGap + if (shelfRows > 1) shelfSecond else 0f
         plate.layoutParams.height.let { h ->
@@ -298,21 +374,40 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
     private fun clockTop(position: Int): Float = when (position) {
         1 -> 141f // Right column starts below the settings icon.
         2 -> 89f
-        3 -> if (LiteSettings.settingsIconPosition == 0) LEFT_CLOCK_MIN_Y else 28f
-        else -> if (LiteSettings.settingsIconPosition == 0) maxOf(clockY, LEFT_CLOCK_MIN_Y) else clockY
+        3 -> if (settingsPosition == 0) LEFT_CLOCK_MIN_Y else 28f
+        else -> if (settingsPosition == 0) maxOf(clockY, LEFT_CLOCK_MIN_Y) else clockY
     }
 
-    private fun positionSettingsIcon() {
-        val position = LiteSettings.settingsIconPosition
-        val clockPosition = LiteSettings.clockPosition
-        val scale = when (LiteSettings.clockSizeMode) { 1 -> 1.2f; 2 -> 1.4f; else -> 1f }
-        val top = Ui.pxi(when {
+    private fun positionDesktopHeader() {
+        val position = settingsPosition
+        val clockPosition = this.clockPosition
+        val scale = when (if (Kids.elderHome) 2 else LiteSettings.clockSizeMode) { 1 -> 1.2f; 2 -> 1.4f; else -> 1f }
+        var top = Ui.pxi(when {
             position != 1 || clockPosition == 3 -> 28f
             clockPosition == 0 -> (clockY + 48f * scale - 20f).coerceAtLeast(16f)
             else -> 89f
         })
         val alignment = Gravity.TOP or if (position == 0) Gravity.START else Gravity.END
         val inset = Ui.pxi(TILE_MARGIN)
+        var clockTop = Ui.pxi(clockTop(clockPosition))
+        if (shortcuts.isNotEmpty()) {
+            // Large centred clocks and the compact status line can reach the added buttons.
+            val barWidth = Ui.pxi(40f) * (shortcuts.size + 1)
+            val left = if (position == 0) inset else Ui.screenW - inset - barWidth
+            val width = clock.preferredWidth
+            val clockLeft = when (clockPosition) {
+                1 -> Ui.screenW - inset - width
+                2 -> (Ui.screenW - width) / 2
+                else -> inset
+            }
+            if (clockLeft < left + barWidth && left < clockLeft + width &&
+                clockTop < top + Ui.pxi(40f) && top < clockTop + clock.preferredHeight) {
+                top = Ui.pxi(28f)
+                clockTop = maxOf(clockTop, top + Ui.pxi(44f))
+            }
+        }
+        val clockParams = clock.layoutParams as LayoutParams
+        if (clockParams.topMargin != clockTop) clock.layoutParams = clockParams.apply { topMargin = clockTop }
         val params = topRight.layoutParams as LayoutParams
         if (params.topMargin != top || params.gravity != alignment || params.leftMargin != inset || params.rightMargin != inset) {
             topRight.layoutParams = params.apply {
@@ -333,8 +428,7 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
     /** Shows [list], keeping the focus on the same app when it is still there. */
     fun setApps(list: List<AppEntry>) {
         if (moving) return
-        press.reset()
-        menuPressedAt = null
+        cancelInput()
         val focusedKey = apps.getOrNull(focus)?.key
         val old = HashMap<String, Pair<TileView, TextView>>()
         for (i in tiles.indices) old[tiles[i].entry.key] = tiles[i] to names[i]
@@ -364,8 +458,7 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
     /** Back to the first tile and the top, as after the Home key. */
     fun reset() {
         if (moving) finishMove()
-        press.reset()
-        menuPressedAt = null
+        cancelInput()
         focus = 0
         place(animate = false)
         showFocus(animate = false)
@@ -412,7 +505,14 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
     }
 
     private fun showFocus(animate: Boolean, force: Boolean = false) {
-        pill.focusedLook = focus == PILL
+        val ambient = (apps.getOrNull(focus) ?: apps.firstOrNull())?.tile
+        if (ambient !== lastAmbientTile) {
+            lastAmbientTile = ambient
+            host.ambientTileChanged(ambient)
+        }
+        for (i in 0 until topRight.childCount) {
+            (topRight.getChildAt(i) as StatusPill).focusedLook = focus == PILL && shortcuts.getOrNull(i) == selectedShortcut
+        }
         val ring = LiteSettings.focusStyle == FocusStyle.HighContrast
         val shadow = smooth
         val newRow = if (focus == PILL) 0 else focus / COLS
@@ -452,7 +552,6 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
                 clock.alpha = top
                 plate.alpha = top
             }
-            pill.showTime = grid
             if (gridChanged || !animate || wasGrid != grid) host.inGrid(grid)
         }
     }
@@ -509,7 +608,7 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
         private val bounds = RectF()
         override fun onDraw(canvas: Canvas) {
             val stroke = Ui.px(1.5f)
-            val radius = Ui.px(if (LiteSettings.compactDockCorners) 14f else 27f)
+            val radius = Ui.px((if (LiteSettings.compactDockCorners) 14f else 27f) * DockSize.cornerScale(TILE_W))
             bounds.set(stroke / 2, stroke / 2, width - stroke / 2, height - stroke / 2)
             paint.style = Paint.Style.FILL
             paint.color = 0x1FFFFFFF
@@ -526,13 +625,13 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
             (e.keyCode == KeyEvent.KEYCODE_DPAD_UP || e.keyCode == KeyEvent.KEYCODE_MENU || e.keyCode == KeyEvent.KEYCODE_SETTINGS)) wakeSettingsIcon()
         if (e.action == KeyEvent.ACTION_DOWN) {
             if (!Press.isOk(e.keyCode)) press.reset()
-            if (e.keyCode != KeyEvent.KEYCODE_MENU) menuPressedAt = null
+            if (e.keyCode != shortcutKeyDown) shortcutKeyDown = null
         }
         val app = apps.getOrNull(focus)
         if (press.onKey(e, click = {
                 when {
                     moving -> finishMove()
-                    focus == PILL -> host.openControlCenter()
+                    focus == PILL -> activateBar()
                     app?.folder != null -> host.openFolder(app)
                     app != null -> host.launch(app)
                 }
@@ -542,22 +641,15 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
                 if (e.action == KeyEvent.ACTION_UP) back()
                 return true
             }
-            KeyEvent.KEYCODE_MENU -> {
-                if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) menuPressedAt = focus.takeUnless { moving }
-                if (e.action == KeyEvent.ACTION_UP) {
-                    val activate = !e.isCanceled && !moving && menuPressedAt == focus
-                    menuPressedAt = null
-                    if (activate) {
-                        if (focus == PILL) host.openControlCenter()
+            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS -> {
+                if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0 && !moving) shortcutKeyDown = e.keyCode
+                if (e.action == KeyEvent.ACTION_UP && shortcutKeyDown == e.keyCode) {
+                    shortcutKeyDown = null
+                    if (!e.isCanceled && !moving) {
+                        if (e.keyCode == KeyEvent.KEYCODE_SETTINGS || focus == PILL) host.openControlCenter()
                         else if (app != null) host.openMenu(app, tiles[focus])
                     }
                 }
-                return true
-            }
-            // The remote's gear key, which a stock launcher answers (the full app's issue #1190):
-            // Control Center, where Settings is, behind the PIN when one is set.
-            KeyEvent.KEYCODE_SETTINGS -> {
-                if (e.action == KeyEvent.ACTION_UP && !moving) host.openControlCenter()
                 return true
             }
         }
@@ -579,8 +671,7 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
      */
     private fun tapped(i: Int, long: Boolean) {
         val app = apps.getOrNull(i) ?: return
-        press.reset()
-        menuPressedAt = null
+        cancelInput()
         if (moving) { if (i == focus) finishMove(); return }
         focus = i
         showFocus(animate = true)
@@ -602,19 +693,33 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
     }
 
     private fun step(dir: Int) {
-        if (apps.isEmpty()) return
         if (focus == PILL) {
+            if (shortcuts.isNotEmpty() && (dir == -1 || dir == 1)) {
+                val position = selectedShortcut?.let(shortcuts::indexOf) ?: shortcuts.size
+                selectedShortcut = shortcuts.getOrNull((position + dir).coerceIn(0, shortcuts.size))
+                showFocus(animate = true)
+                return
+            }
+            if (apps.isEmpty()) return
             // Down, left and right go back to the top-row tile Up came from (issues #703, #1215);
             // without one, down and left go to the row's last tile and right to its first.
             val rowEnd = minOf(COLS, apps.size) - 1
             val to = when {
                 dir == -COLS -> return
                 pillFrom in 0..rowEnd -> pillFrom
-                LiteSettings.settingsIconPosition == 0 || dir == 1 -> 0
+                settingsPosition == 0 || dir == 1 -> 0
                 else -> rowEnd
             }
             focus = to
             showFocus(animate = true)
+            return
+        }
+        if (apps.isEmpty()) {
+            if (dir == -COLS) {
+                focus = PILL
+                selectedShortcut = null
+                showFocus(animate = true)
+            }
             return
         }
         // Left and right stay in the row, as on tvOS.
@@ -623,6 +728,7 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
         if (dir == -COLS && to < 0) {
             if (moving) return
             pillFrom = focus
+            selectedShortcut = null
             focus = PILL
             showFocus(animate = true)
             return
@@ -667,8 +773,6 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
         override fun run() {
             clock.refresh()
             host.minute()
-            pill.requestLayout()
-            pill.invalidate()
             val now = System.currentTimeMillis()
             handler.postDelayed(this, 60_000 - now % 60_000 + 50)
         }
@@ -685,7 +789,7 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
     override fun onDetachedFromWindow() {
         handler.removeCallbacks(tick)
         handler.removeCallbacks(iconHide)
-        pill.animate().cancel()
+        topRight.animate().cancel()
         slidingFocus.animate().cancel()
         super.onDetachedFromWindow()
     }
@@ -698,7 +802,15 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
         var glass: Bitmap? = null
         private var baked: Bitmap? = null
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 214 }
+        private val surface = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x18FFFFFF }
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x42FFFFFF
+            style = Paint.Style.STROKE
+        }
+        private val plateRect = RectF()
         private val left get() = Ui.px(TILE_MARGIN - PLATE_PAD_H)
+        private val right get() = Ui.px(TILE_MARGIN + (COLS - 1) * (TILE_W + GAP) + TILE_W + PLATE_PAD_H)
+        private val radius get() = Ui.px((if (LiteSettings.compactDockCorners) 18f else 42f) * DockSize.scale(LiteSettings.homeDockSize))
         private var top = 0f
         private var h = 0f
 
@@ -713,13 +825,23 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
         fun rebake() {
             val g = glass ?: run { baked = null; invalidate(); return }
             if (h <= 0f) return
-            val at = RectF(left, Ui.px(top), Ui.px(TILE_MARGIN + (COLS - 1) * (TILE_W + GAP) + TILE_W + PLATE_PAD_H), Ui.px(top + h))
-            baked = Shapes.glass(g, Ui.screenW, Ui.screenH, at, Ui.px(if (LiteSettings.compactDockCorners) 18f else 42f), Ui.px(1.2f), PLATE_TINT)
+            val at = RectF(left, Ui.px(top), right, Ui.px(top + h))
+            baked = Shapes.glass(g, Ui.screenW, Ui.screenH, at, radius, Ui.px(1.2f), PLATE_TINT)
             invalidate()
         }
 
         override fun onDraw(canvas: Canvas) {
-            baked?.let { canvas.drawBitmap(it, left, 0f, paint) }
+            val frost = baked
+            if (frost != null) {
+                canvas.drawBitmap(frost, left, 0f, paint)
+            } else {
+                // Follow App uses a static drawable instead of a full-screen frost bitmap.
+                stroke.strokeWidth = Ui.px(1.2f)
+                val inset = stroke.strokeWidth / 2f
+                plateRect.set(left + inset, inset, right - inset, height - inset)
+                canvas.drawRoundRect(plateRect, radius, radius, surface)
+                canvas.drawRoundRect(plateRect, radius, radius, stroke)
+            }
         }
     }
 
@@ -769,26 +891,26 @@ class HomeView(context: Context, private val host: Host) : FrameLayout(context) 
         val COLS get() = LiteSettings.homeColumns
         const val MARGIN = 86f
         private const val LEFT_CLOCK_MIN_Y = 76f
-        val TILE_MARGIN get() = DockSize.margin(960f, LiteSettings.dockSize)
-        val GAP get() = DockSize.gap(COLS, LiteSettings.dockSize)
-        val TILE_W get() = DockSize.tileWidth(960f, COLS, LiteSettings.dockSize)
+        val TILE_MARGIN get() = DockSize.margin(960f, LiteSettings.homeDockSize)
+        val GAP get() = DockSize.gap(COLS, LiteSettings.homeDockSize)
+        val TILE_W get() = DockSize.tileWidth(960f, COLS, LiteSettings.homeDockSize)
         val TILE_H get() = TILE_W * 9 / 16
         val PITCH get() = TILE_H + 50f
         const val FOCUS_SCALE = 1.10f
-        val CORNER get() = if (LiteSettings.compactDockCorners) 9f else 21f
+        val CORNER get() = (if (LiteSettings.compactDockCorners) 9f else 21f) * DockSize.cornerScale(TILE_W)
         const val RING_GAP = 5f
         const val RING_WIDTH = 3f
         /** Room around a tile for its shadow and ring. */
         const val TILE_EXT = 36f
-        val PLATE_PAD_H get() = 26f * DockSize.scale(LiteSettings.dockSize)
-        val PLATE_PAD_V get() = 20f * DockSize.scale(LiteSettings.dockSize)
+        val PLATE_PAD_H get() = 26f * DockSize.scale(LiteSettings.homeDockSize)
+        val PLATE_PAD_V get() = 20f * DockSize.scale(LiteSettings.homeDockSize)
         const val PLATE_MARGIN_BOTTOM = 30f
         /** The plate grows by this under the top row to hold every name. */
         const val PLATE_NAME_ROOM = 28f
         /** Top of the large clock: the date's capitals, just under the status pill. */
         const val CLOCK_Y = 56f
         /** The full app's ShelfRowGap, RowNameRoom and LargeClockHeight. */
-        val SHELF_ROW_GAP get() = 30f * DockSize.scale(LiteSettings.dockSize)
+        val SHELF_ROW_GAP get() = 30f * DockSize.scale(LiteSettings.homeDockSize)
         const val ROW_NAME_ROOM = 50f
         const val LARGE_CLOCK_H = 152f
         private val EASE = DecelerateInterpolator(1.6f)

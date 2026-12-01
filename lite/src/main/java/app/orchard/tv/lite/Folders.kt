@@ -89,6 +89,22 @@ class FolderView(
         list.forEachIndexed { i, app ->
             val t = HomeView.TileView(context).also { it.entry = app }
             content.addView(t, LayoutParams(Ui.pxi(HomeView.TILE_W + 2 * HomeView.TILE_EXT), Ui.pxi(HomeView.TILE_H + 2 * HomeView.TILE_EXT)))
+            t.isFocusable = false // The folder handles D-pad focus for the entire grid.
+            t.setOnClickListener {
+                if (moving) endMove() else {
+                    focus = i
+                    showFocus(animate = true)
+                    launch(app)
+                }
+            }
+            t.setOnLongClickListener {
+                if (!moving) {
+                    focus = i
+                    showFocus(animate = true)
+                    menu(app, t)
+                }
+                true
+            }
             t.translationX = Ui.px(x(i) - HomeView.TILE_EXT)
             t.translationY = Ui.px(y(i) - HomeView.TILE_EXT)
             val n = HomeView.nameView(context).apply { text = app.label }
@@ -202,7 +218,10 @@ class PinPad(context: Context, close: () -> Unit, private val mode: Mode, privat
 
     init {
         addView(View(context).apply { setBackgroundColor(0x73000000) }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        val panel = GlassBox(context, 28f)
+        val panel = FrameLayout(context).apply {
+            @Suppress("DEPRECATION")
+            setBackgroundDrawable(HaloSettingsMaterial.panel(Ui.px(22f)))
+        }
         panel.addView(col)
         addView(panel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         build()
@@ -266,8 +285,8 @@ class PinPad(context: Context, close: () -> Unit, private val mode: Mode, privat
     private fun complete(pin: String) {
         entered = ""
         when (mode) {
-            Mode.Unlock -> if (LiteSettings.unlock(pin)) { done(); return } else error = R.string.pin_wrong
-            Mode.Verify -> if (LiteSettings.pinMatches(pin)) { done(); return } else error = R.string.pin_wrong
+            Mode.Unlock -> if (LiteSettings.unlock(pin)) { done(); return } else error = LiteSettings.pinError()
+            Mode.Verify -> if (LiteSettings.pinMatches(pin)) { done(); return } else error = LiteSettings.pinError()
             Mode.Create -> when (val earlier = first) {
                 null -> { first = pin; error = null }
                 pin -> { LiteSettings.choosePin(pin, arrows = arrows == true); done(); return }

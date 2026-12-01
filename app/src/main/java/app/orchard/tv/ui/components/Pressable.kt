@@ -44,6 +44,9 @@ fun KeyEvent.isSelect(): Boolean = when (nativeKeyEvent.keyCode) {
 /** Retained overlay contents must not take focus, pointer input or keys while closed. */
 val LocalPressableEnabled = androidx.compose.runtime.staticCompositionLocalOf { true }
 
+/** Optional observer used by a side panel to return to the exact control that opened it. */
+internal val LocalFocusedPressable = androidx.compose.runtime.staticCompositionLocalOf<((FocusRequester) -> Unit)?> { null }
+
 class PressState {
     var focused by mutableStateOf(false)
     var pressed by mutableStateOf(false)
@@ -87,54 +90,70 @@ fun Pressable(
      * anyway; give it where the control shows only a glyph, or where the texts alone say too little.
      */
     label: String? = null,
+    pointerEnabled: Boolean = true,
+    animateScale: Boolean = true,
     content: @Composable BoxScope.(PressState) -> Unit,
 ) {
     val interactive = enabled && LocalPressableEnabled.current
     val state = remember { PressState() }
-    val ownRequester = remember { FocusRequester() }
-    val requester = focusRequester ?: ownRequester
+    val requester = focusRequester ?: remember { FocusRequester() }
+    val reportFocus = LocalFocusedPressable.current
     val click by rememberUpdatedState(onClick)
     val longClick by rememberUpdatedState(onLongClick)
     val nativeView = androidx.compose.ui.platform.LocalView.current
-    androidx.compose.runtime.SideEffect { nativeView.isSoundEffectsEnabled = false }
+    if (nativeView.isSoundEffectsEnabled) androidx.compose.runtime.SideEffect { nativeView.isSoundEffectsEnabled = false }
     val reduced = LocalReducedMotion.current
-    val scale by animateFloatAsState(
-        targetValue = when {
-            reduced -> 1f
-            state.pressed -> focusedScale - 0.05f
-            state.focused -> focusedScale
-            else -> 1f
-        },
+    val targetScale = when {
+        reduced -> 1f
+        state.pressed -> focusedScale - 0.05f
+        state.focused -> focusedScale
+        else -> 1f
+    }
+    // Only controls with an active transform need a render layer.
+    val scale = if (animateScale) animateFloatAsState(
+        targetValue = targetScale,
         animationSpec = if (state.pressed) tween(100, easing = Motion.EaseOut) else spring(dampingRatio = 1f, stiffness = 520f),
         label = "pressable-scale",
-    )
+    ) else null
+    val transform = if (scale == null && targetScale == 1f) Modifier else Modifier.graphicsLayer {
+        val factor = scale?.value ?: targetScale
+        scaleX = factor
+        scaleY = factor
+    }
+    val touch = if (!pointerEnabled) Modifier else Modifier.pointerInput(interactive, onLongClick != null) {
+        if (!interactive) return@pointerInput
+        detectTapGestures(
+            onPress = {
+                state.pressed = true
+                try {
+                    tryAwaitRelease()
+                } finally {
+                    if (!state.byKey) state.pressed = false
+                }
+            },
+            onTap = {
+                runCatching { requester.requestFocus() }
+                Sounds.select()
+                click()
+            },
+            onLongPress = if (onLongClick != null) { { longClick?.invoke() } } else null,
+        )
+    }
     Box(
         modifier
             .focusRequester(requester)
             .onFocusChanged {
-                if (it.isFocused && !state.focused) Sounds.focusMoved()
+                if (it.isFocused && !state.focused) {
+                    reportFocus?.invoke(requester)
+                    Sounds.focusMoved()
+                }
                 state.focused = it.isFocused
                 if (!it.isFocused) {
                     state.pressed = false
                     state.byKey = false
                 }
             }
-            .pointerInput(interactive) {
-                if (!interactive) return@pointerInput
-                detectTapGestures(
-                    onPress = {
-                        state.pressed = true
-                        tryAwaitRelease()
-                        if (!state.byKey) state.pressed = false
-                    },
-                    onTap = {
-                        runCatching { requester.requestFocus() }
-                        Sounds.select()
-                        click()
-                    },
-                    onLongPress = if (onLongClick != null) { { longClick?.invoke() } } else null,
-                )
-            }
+            .then(touch)
             .onKeyEvent { e ->
                 if (!interactive) return@onKeyEvent false
                 if (onKey?.invoke(e) == true) return@onKeyEvent true
@@ -178,6 +197,6 @@ fun Pressable(
             // After the focusable: the bounds a scroll container brings into view are then the
             // card's own, not the 8% larger ones of the focus animation, which made a sheet or
             // list shift a few pixels with every move of focus and settle back.
-            .graphicsLayer { scaleX = scale; scaleY = scale },
+            .then(transform),
     ) { content(state) }
 }

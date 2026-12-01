@@ -4,9 +4,8 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -24,13 +23,16 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import app.orchard.tv.MainActivity
 import app.orchard.tv.R
+import app.orchard.tv.apps.AppCatalog
 import app.orchard.tv.dream.AerialDream
 import app.orchard.tv.settings.AerialSettings
+import app.orchard.tv.settings.ElderReminderClock
 import app.orchard.tv.settings.KidsLock
 import app.orchard.tv.settings.Restricted
 import app.orchard.tv.settings.RestrictedKind
 import app.orchard.tv.system.DiagLog
 import app.orchard.tv.system.SystemProbe
+import app.orchard.tv.system.BootOpen
 
 /**
  * Kids and Elders mode while the TV is on, wherever it is (Restricted): counts the time spent in
@@ -62,9 +64,9 @@ object KidsWatch {
     private var idleMs = 0L
 
     /** The last warning's step (5 or 1 minutes), so each is said once; 0 when none is due. */
+    private var warningRetryAt = 0L
     private var warnedStep = 0
-    private var elderWatchedMs = 0L
-    private var elderReminderSetting = 0
+    private lateinit var elderClock: app.orchard.tv.settings.ElderReminderClock
     private var broughtBackAt = Long.MIN_VALUE / 2
 
     /** Aerial's Home is resumed (MainActivity): time there is not counted. */
@@ -72,13 +74,18 @@ object KidsWatch {
         set(value) {
             if (field == value) return
             field = value
+            if (value) delivery.home()
+            usageFront = null
+            nextFrontCheck = 0
             poke()
         }
 
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            // A parent who left the mode is gone once the TV sleeps.
-            if (intent.action == Intent.ACTION_SCREEN_OFF) Restricted.rearm()
+            if (intent.action == Intent.ACTION_SCREEN_OFF) {
+                delivery.suspended()
+                if (Restricted.startupKind != null) BootOpen.noteScreenOff(context)
+            }
             poke()
         }
     }
@@ -90,6 +97,7 @@ object KidsWatch {
             app = context.applicationContext
             AerialSettings.init(context)
             Restricted.init(context)
+            elderClock = ElderReminderClock(context.getSharedPreferences("elder_reminder_clock", Context.MODE_PRIVATE))
             val screen = IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON) }
             ContextCompat.registerReceiver(app!!, screenOff, screen, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
@@ -131,32 +139,48 @@ object KidsWatch {
         val since = if (lastTickAt == 0L) 0L else (at - lastTickAt).coerceAtLeast(0L)
         lastTickAt = at
         val interactive = ctx.getSystemService<PowerManager>()?.isInteractive != false
-        val watching = Restricted.active && interactive && !homeInFront && !AerialDream.showing &&
+        val external = Restricted.active && interactive && !homeInFront && !AerialDream.showing &&
             Restricted.lock == null && !QuizOverlay.visible
+        val watching = external && !settingsOrDream(ctx, now)
         val watchedMs = if (Restricted.active) watchedSinceLastTick(previouslyWatching, since, 2 * TICK_MS) else 0L
         previouslyWatching = watching
         if (watching || watchedMs > 0L) {
             if (Restricted.kind == RestrictedKind.Elders) {
-                val interval = Restricted.elderReminderMinutes
-                if (interval != elderReminderSetting) { elderReminderSetting = interval; elderWatchedMs = 0L }
-                elderWatchedMs += watchedMs
-                if (interval > 0 && elderWatchedMs >= interval * 60_000L) {
-                    elderWatchedMs = 0L
+                if (elderClock.advance(Restricted.elderReminderMinutes, watchedMs, now)) {
                     warn(ctx, ctx.getString(R.string.elder_rest_message))
                 }
             }
             idleMs = 0
-        } else idleMs += since
+        } else {
+            idleMs += since
+        }
+        val previousBreakUntil = Restricted.usage.breakUntil
         if (Restricted.enabled) Restricted.count(watchedMs, idleMs, now)
 
         val lock = Restricted.lockNow(now)
+        var playerAtDeadline: String? = null
+        var restPlayer: String? = null
         if (lock != lastLock) {
-            DiagLog.i("kids: lock=${lockName(lock)}")
-            delivery.clear("not_due")
+            val externalQuiz = (lock as? KidsLock.Break)?.untilMs == Long.MAX_VALUE &&
+                interactive && !homeInFront && !AerialDream.showing
+            if (externalQuiz) playerAtDeadline = quizForegroundPackage(ctx)
+            if (lock is KidsLock.Break && isNewTimedRest(lock.untilMs, previousBreakUntil, watching, watchedMs)) {
+                restPlayer = quizForegroundPackage(ctx)
+            }
+            val details = when {
+                lock == null -> unlockedBy(now)
+                externalQuiz -> if (playerAtDeadline != null) " quiz_player=foreground_confirmed" else " quiz_player=no_foreground"
+                else -> ""
+            }
+            DiagLog.i("kids: lock=${lockName(lock)}$details")
+            val target = if (externalQuiz && (playerAtDeadline != null || watching && watchedMs > 0))
+                KidsDelivery.QuizTarget(playerAtDeadline, now, at) else null
+            delivery.clear("not_due", target)
             cancelReminder(ctx)
             lastLock = lock
         }
         Restricted.lock = lock
+        if (restPlayer != null && lock is KidsLock.Break) pauseRestPlayer(ctx, restPlayer, lock)
         if (lock != null) previouslyWatching = false
         val quiz = QuizOverlay.quizDue()
         if (!quiz || !interactive || homeInFront) QuizOverlay.dismiss()
@@ -188,6 +212,7 @@ object KidsWatch {
                         }.getOrElse { "activity_${it.javaClass.simpleName}" }
                     },
                     remind = { remindToReturn(ctx, quiz) },
+                    pause = { target, sameQuiz -> pauseQuizPlayer(ctx, target, playerAtDeadline, sameQuiz) },
                 )
                 if (QuizOverlay.visible) cancelReminder(ctx)
             }
@@ -198,7 +223,7 @@ object KidsWatch {
         if (lock != null && delivery.state != lastDeliveryLog) DiagLog.i("kids: $diagnostic")
         lastDeliveryLog = delivery.state
         if (watching && lock == null) warnIfDue(ctx, now) else if (lock != null || !Restricted.active) warnedStep = 0
-        if (watching && lock == null && watchesUsage()) keepAwayByUsage(ctx)
+        if (external && !HomeGuardService.isRunning) sampleUsage(ctx, now)
     }
 
     private const val REMINDER_CHANNEL = "kids_viewing_reminders"
@@ -258,19 +283,25 @@ object KidsWatch {
             val minutes = ((until!! + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
             val rules = Restricted.rules
             val usage = Restricted.usage
-            val toBreak = rules.breakEvery > 0 && usage.allowUntil <= now &&
-                rules.breakEvery * 60_000L - usage.continuousMs == until
-            warn(ctx, ctx.getString(if (toBreak) R.string.kids_warn_break else R.string.kids_warn, minutes))
+            val toBreak = rules.sessionMinutes > 0 && usage.allowUntil <= now &&
+                rules.sessionMinutes * 60_000L - usage.continuousMs == until
+            val elapsed = SystemClock.elapsedRealtime()
+            if (elapsed < warningRetryAt) return
+            if (!warn(ctx, ctx.getString(if (toBreak) R.string.kids_warn_break else R.string.kids_warn, minutes))) {
+                warningRetryAt = elapsed + 30_000L
+                return
+            }
+            warningRetryAt = 0
         }
         warnedStep = step
     }
 
-    private fun warn(ctx: Context, text: String) {
+    private fun warn(ctx: Context, text: String): Boolean {
         DiagLog.i("kids: warning \"$text\"")
-        when {
-            homeInFront -> Restricted.warning = text to SystemClock.uptimeMillis()
-            HomeGuardService.showBanner(text) -> Unit
-            else -> runCatching { Toast.makeText(ctx, text, Toast.LENGTH_LONG).show() }
+        return when {
+            homeInFront -> { Restricted.warning = text to SystemClock.uptimeMillis(); true }
+            HomeGuardService.showBanner(text) -> true
+            else -> runCatching { Toast.makeText(ctx, text, Toast.LENGTH_LONG).show() }.isSuccess
         }
     }
 
@@ -318,36 +349,145 @@ object KidsWatch {
         Restricted.active && (Restricted.blockOthers || Restricted.lock != null) && !HomeGuardService.isRunning &&
             !homeInFront && app?.let { HomeGuardService.usageStatsAllowed(it) } == true
 
-    private fun keepAwayByUsage(ctx: Context) {
-        val front = frontByUsage(ctx) ?: return
-        if (!keepsAway(ctx, front)) return
-        noteKeptAway(ctx, front)
-        bringBack(ctx, "$front in front (usage stats)")
-    }
+    private fun pauseQuizPlayer(ctx: Context, target: KidsDelivery.QuizTarget, snapshot: String?, sameQuiz: () -> Boolean) {
+        fun active() = sameQuiz() && Restricted.active && QuizOverlay.quizDue() && !homeInFront &&
+            !AerialDream.showing && ctx.getSystemService<PowerManager>()?.isInteractive == true &&
+            (Restricted.lockNow() as? KidsLock.Break)?.untilMs == Long.MAX_VALUE
 
-    internal fun quizForegroundPackage(ctx: Context): String? {
-        if (homeInFront) return null
-        HomeGuardService.quizForegroundPackage()?.let { return it.takeUnless { pkg -> pkg == ctx.packageName } }
-        if (!HomeGuardService.usageStatsAllowed(ctx)) return null
-        return UsageFront.read(ctx, System.currentTimeMillis(), 60 * 60_000L)
-            ?.takeUnless { it.closed || it.pkg == ctx.packageName }?.pkg
-    }
+        fun withinDeadline() = SystemClock.elapsedRealtime() - target.deadlineElapsed in 0..2_000L
 
-    private fun frontByUsage(ctx: Context): String? = runCatching {
-        if (Build.VERSION.SDK_INT < 22) return null
-        val now = System.currentTimeMillis()
-        val events = ctx.getSystemService<UsageStatsManager>()?.queryEvents(now - 60_000L, now) ?: return null
-        val e = UsageEvents.Event()
-        var last: String? = null
-        while (events.hasNextEvent()) {
-            events.getNextEvent(e)
-            if (e.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) last = e.packageName
+        // Reuse the observation only within this main-thread dispatch. A delayed adapter callback
+        // must re-confirm the player, even if the same quiz window is still on screen.
+        fun request(pkg: String): Boolean {
+            val listener = if (GuardHealth.listenerAllowed(ctx)) ComponentName(ctx, RevivalListener::class.java) else null
+            var dispatching = true
+            try {
+                return QuizMediaPause.request(ctx, pkg, listener) {
+                    active() && (dispatching || quizForegroundPackage(ctx) == pkg)
+                }
+            } finally {
+                dispatching = false
+            }
         }
-        last
-    }.getOrNull()
+
+        if (!active() || !withinDeadline()) return
+        val pkg = target.pkg
+        if (pkg != null) {
+            val current = snapshot ?: quizForegroundPackage(ctx)
+            if (current != null && current != pkg) {
+                QuizMediaPause.note("quiz: foreground changed")
+                return
+            }
+            if (current == pkg && !request(pkg)) return
+        }
+        // Usage events or the media session can appear slightly after the lock. One recheck,
+        // independent of overlay retry/delivery. Never select a player first opened after expiry.
+        handler.postDelayed({
+            if (!active() || !withinDeadline()) return@postDelayed
+            if (pkg != null) {
+                if (quizForegroundPackage(ctx) == pkg) request(pkg)
+                else QuizMediaPause.note("quiz: foreground unconfirmed at recheck")
+                return@postDelayed
+            }
+            frontWorker.execute {
+                val past = if (HomeGuardService.usageStatsAllowed(ctx))
+                    UsageFront.read(ctx, target.deadlineWall, 60 * 60_000L, latestEventAt = target.deadlineWall) else null
+                handler.post {
+                    if (!active() || !withinDeadline()) return@post
+                    val window = HomeGuardService.quizForegroundActivity()?.takeIf { it.at <= target.deadlineWall }
+                    val original = quizPlayerPackage(window, past)
+                    if (original != null && quizForegroundPackage(ctx) == original) request(original)
+                    else QuizMediaPause.note("quiz: no matching player at deadline and recheck")
+                }
+            }
+        }, 450L)
+    }
+
+    private fun pauseRestPlayer(ctx: Context, pkg: String, lock: KidsLock.Break) {
+        if (!GuardHealth.listenerAllowed(ctx)) {
+            DiagLog.i("kids: timed rest pause skipped, notification access unavailable")
+            return
+        }
+        QuizMediaPause.requestTimedRest(ctx, pkg, ComponentName(ctx, RevivalListener::class.java)) {
+            Restricted.lock === lock && Restricted.lockNow() == lock && !homeInFront && !AerialDream.showing &&
+                ctx.getSystemService<PowerManager>()?.isInteractive == true && quizForegroundPackage(ctx) == pkg
+        }
+    }
+
+    private var lastRolePackage: String? = null
+    private var lastRoleSettings = false
+    private var usageFront: UsageFront.Front? = null
+    private var nextFrontCheck = 0L
+    private var samplingFront = false
+    private val frontWorker by lazy {
+        java.util.concurrent.ThreadPoolExecutor(0, 1, 30L, java.util.concurrent.TimeUnit.SECONDS,
+            java.util.concurrent.LinkedBlockingQueue<Runnable>()) { job -> Thread(job, "Halo-kids-foreground").apply { isDaemon = true } }
+    }
+
+    /** The periodic usage-event scan can involve disk and binder I/O. Only the snapshot at a media deadline is synchronous. */
+    private fun sampleUsage(ctx: Context, now: Long) {
+        val elapsed = SystemClock.elapsedRealtime()
+        if (samplingFront || elapsed < nextFrontCheck) return
+        nextFrontCheck = elapsed + 2_000L
+        samplingFront = true
+        frontWorker.execute {
+            val allowed = HomeGuardService.usageStatsAllowed(ctx)
+            val observed = if (allowed) UsageFront.read(ctx, now, 60_000L) else null
+            handler.post {
+                samplingFront = false
+                if (!allowed || !Restricted.active || homeInFront) { usageFront = null; return@post }
+                if (observed != null) usageFront = observed
+                if (observed != null && !observed.closed && !HomeGuardService.isRunning &&
+                    (Restricted.blockOthers || Restricted.lock != null) && keepsAway(ctx, observed.pkg)) {
+                    noteKeptAway(ctx, observed.pkg)
+                    bringBack(ctx, "restricted foreground (usage stats)")
+                }
+            }
+        }
+    }
+
+    private fun settingsOrDream(ctx: Context, now: Long): Boolean {
+        val front = HomeGuardService.quizForegroundActivity() ?: run {
+            sampleUsage(ctx, now)
+            usageFront
+        } ?: return false
+        if (front.closed) return false
+        if (front.pkg != lastRolePackage) {
+            lastRolePackage = front.pkg
+            lastRoleSettings = SystemProbe.isKnownSettingsPackage(front.pkg) ||
+                (AppCatalog.settingsRole(front.pkg) ?: SystemProbe.isSettingsApp(ctx, front.pkg))
+        }
+        return lastRoleSettings || front.pkg == "com.android.permissioncontroller" || front.pkg == "com.google.android.permissioncontroller" ||
+            front.cls == "android.service.dreams.DreamActivity" ||
+            front.pkg == "com.android.systemui" && front.cls.endsWith("Somnambulator")
+    }
+
+    private fun quizForegroundPackage(ctx: Context): String? {
+        if (homeInFront) return null
+        val window = HomeGuardService.quizForegroundActivity()
+        val usage = if (HomeGuardService.usageStatsAllowed(ctx))
+            UsageFront.read(ctx, System.currentTimeMillis(), 60 * 60_000L) else null
+        val pkg = quizPlayerPackage(window, usage) ?: return null
+        if (pkg == ctx.packageName || HomeGuardService.isStockHome(pkg) || SystemProbe.isSettingsApp(ctx, pkg)) return null
+        val home = AppCatalog.homeRole(pkg) ?: runCatching {
+            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(pkg)
+            ctx.packageManager.resolveActivity(launcher, 0) != null
+        }.getOrDefault(true)
+        return pkg.takeUnless { home }
+    }
 
     /** Spelled out: R8 renames the classes. */
-    private fun lockName(lock: KidsLock?) = when (lock) { is KidsLock.Break -> "break"; KidsLock.DayUsed -> "day used"; KidsLock.Late -> "late"; null -> "unlocked" }
+    private fun lockName(lock: KidsLock?) = when (lock) {
+        is KidsLock.Break -> "break"; KidsLock.QuizLimit -> "quiz limit"
+        KidsLock.DayUsed -> "day used"; KidsLock.Late -> "late"; null -> "unlocked"
+    }
+
+    /** Why a lock went: a parent's allowance or the mode left with the PIN look alike otherwise (issue #1724). */
+    private fun unlockedBy(now: Long): String = when {
+        !Restricted.active -> " (mode left)"
+        Restricted.usage.allowUntil > now -> " (allowed for ${(Restricted.usage.allowUntil - now + 59_999) / 60_000} min)"
+        else -> ""
+    }
 
     /** What the lock says, for the diagnostics. */
     fun diagnosticState(): String {
@@ -357,4 +497,13 @@ object KidsWatch {
         return "Kids mode ${r.kind.key} active=${r.active} allowed=${r.allowed.size} block=${r.blockOthers} rules=${r.rules} " +
             "used=${r.usage.usedMs / 60_000} min continuous=${r.usage.continuousMs / 60_000} min lock=$lock; $diagnostic"
     }
+}
+
+/** A recent, real app transition takes precedence over a stale observation from the other source. */
+internal fun quizPlayerPackage(window: UsageFront.Front?, usage: UsageFront.Front?): String? {
+    if (usage == null) return window?.pkg
+    // A closed usage record has its resume timestamp, not its later pause timestamp.
+    if (usage.closed) return null
+    if (window == null || window.pkg == usage.pkg || usage.at > window.at) return usage.pkg
+    return window.pkg.takeIf { window.at > usage.at }
 }

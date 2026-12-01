@@ -42,10 +42,21 @@ import kotlinx.coroutines.launch
  *   ... --ez update_test_self true  (the same with the APK Aerial runs from: a reinstall, for TVs whose
  *                                   shell cannot write Android/data, as TCL MT5879's)
  * The manifest requires the sender to hold WRITE_SECURE_SETTINGS, which the ADB shell has and
- * ordinary apps cannot get, so no other app on the TV can flip these.
+ * other senders must also have been explicitly granted that privileged permission.
  */
 class ConfigReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (!app.orchard.tv.BuildConfig.DIAG && listOf("clear_pin", "kids_off", "kids_used_minutes",
+                "kids_continuous_minutes", "update_test", "update_test_self").any(intent::hasExtra)) {
+            resultData = "Diagnostic build required"
+            return
+        }
+
+        invalidConfigExtra(intent)?.let {
+            resultData = "Invalid value type: $it"
+            return
+        }
+
         // ... --es export_tiles <name>   (every tile on one picture; see TileSheet)
         // Runs on past the broadcast's time limit; Home keeps the process alive. Look for the file.
         intent.getStringExtra("export_tiles")?.takeIf { Regex("^[A-Za-z0-9_-]+$").matches(it) }?.let { name ->
@@ -140,7 +151,15 @@ class ConfigReceiver : BroadcastReceiver() {
         //                                 soft_layer applies the next time Home starts)
         if (intent.hasExtra("diag")) DiagLog.setEnabled(context, intent.getBooleanExtra("diag", false))
         // ... --ez saver_fade_offscreen true   (issue #654, see DiagLog.saverFadeOffscreen)
-        for (key in listOf("soft_layer", "saver_fade_offscreen")) {
+        // ... --ez soft_clock true|false   (issue #1658, see DiagLog.softClock; --es soft_clock auto
+        //                                 goes back to deciding by the GPU)
+        if (intent.extras?.get("soft_clock") is String) DiagLog.clearOption(context, "soft_clock")
+        // ... --ez film_in_app true|false   (issue #1759, see FilmFrames.inAppOnly; --es film_in_app
+        //                                 auto goes back to deciding by the video decoder; applies
+        //                                 the next time Aerial starts)
+        if (intent.extras?.get("film_in_app") is String) DiagLog.clearOption(context, "film_in_app")
+        for (key in listOf("soft_layer", "saver_fade_offscreen", "soft_clock", "film_in_app")) {
+            if (intent.extras?.get(key) is String) continue
             if (intent.hasExtra(key)) DiagLog.setOption(context, key, intent.getBooleanExtra(key, false))
         }
         // ... --ez uhd_canvas true|false / --es uhd_canvas auto   (Home at the panel's resolution,
@@ -208,10 +227,38 @@ class ConfigReceiver : BroadcastReceiver() {
             edit.commit()
             HomeGuardService.refreshCecHome()
         }
-        // The manifest restricts this receiver to WRITE_SECURE_SETTINGS senders (ADB).
+        // The manifest restricts this receiver to WRITE_SECURE_SETTINGS senders (including ADB).
         // A repair command is explicit user intent; ordinary launches never change an opt-out.
         if (intent.hasExtra("halo_guard_recovery")) GuardRecoveryPolicy.setEnabled(context, intent.getBooleanExtra("halo_guard_recovery", false))
         GuardSetup.ensureEnabled(context)
         resultData = "keep_adb=${GuardSetup.keepAdb(context)} guard_off_in_standby=${GuardSetup.offInStandby(context)}"
+    }
+}
+
+private val booleanExtras = setOf(
+    "keep_adb", "guard_off_in_standby", "own_screensaver", "halo_guard_recovery",
+    "clear_pin", "kids_off", "large_clock", "clock_right", "one_row_home", "peek_next_row",
+    "home_plate", "show_all_names", "check_update", "update_test", "update_test_self",
+    "diag", "soft_layer", "saver_fade_offscreen", "list_sources",
+)
+private val automaticExtras = setOf("soft_clock", "film_in_app", "uhd_canvas")
+private val integerExtras = setOf("kids_used_minutes", "kids_continuous_minutes", "home_columns",
+    "preview_apps", "clock_position", "clock_size_mode", "adb_probe_port")
+private val stringExtras = setOf("export_tiles", "device_profile", "open_source", "screensaver",
+    "wallpaper", "skip_layers", "effects", "aerial_quality", "cec_home_input", "cec_home_player", "cec_home_input_setting")
+
+/** Validate before applying any part of a multi-option configuration. */
+@Suppress("DEPRECATION")
+internal fun invalidConfigExtra(intent: Intent): String? {
+    val extras = intent.extras ?: return null
+    return extras.keySet().firstOrNull { key ->
+        val value = extras.get(key)
+        when (key) {
+            in booleanExtras -> value !is Boolean
+            in integerExtras -> value !is Int
+            in stringExtras -> value !is String
+            in automaticExtras -> value !is Boolean && value != "auto"
+            else -> false
+        }
     }
 }

@@ -11,11 +11,18 @@ internal data class IslandOptions(
     val music: Boolean = true,
     val transfers: Boolean = true,
     val updates: Boolean = true,
-    val musicPackage: String? = null,
+    val musicPackages: Set<String> = emptySet(),
     val position: IslandPosition = IslandPosition.Default,
 )
 
 internal class IslandPreferences(context: Context) {
+    companion object {
+        @Volatile private var instance: IslandPreferences? = null
+        fun shared(context: Context): IslandPreferences = instance ?: synchronized(this) {
+            instance ?: IslandPreferences(context.applicationContext).also { instance = it }
+        }
+    }
+
     private val prefs = context.getSharedPreferences("desktop_island", Context.MODE_PRIVATE)
     var options by mutableStateOf(
         IslandOptions(
@@ -23,7 +30,8 @@ internal class IslandPreferences(context: Context) {
             music = prefs.getBoolean("music", true),
             transfers = prefs.getBoolean("transfers", true),
             updates = prefs.getBoolean("updates", true),
-            musicPackage = prefs.getString("music_package", null),
+            musicPackages = prefs.getStringSet("music_packages", null)?.toSet()
+                ?: setOfNotNull(prefs.getString("music_package", null)?.takeIf(String::isNotBlank)),
             position = IslandPosition.restore(prefs.getString("position", null)),
         ),
     )
@@ -38,7 +46,8 @@ internal class IslandPreferences(context: Context) {
             putBoolean("music", next.music)
             putBoolean("transfers", next.transfers)
             putBoolean("updates", next.updates)
-            putString("music_package", next.musicPackage)
+            putStringSet("music_packages", next.musicPackages)
+            remove("music_package")
             putString("position", next.position.id)
         }
     }

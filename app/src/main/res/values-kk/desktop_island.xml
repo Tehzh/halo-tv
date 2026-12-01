@@ -11,7 +11,7 @@
     <string name="island_access">Хабарландыруларға қол жеткізу</string>
     <string name="island_access_on">Рұқсат берілген</string>
     <string name="island_access_off">Рұқсат берілмеген</string>
-    <string name="island_access_hint">HaloTV үшін хабарландыруларға қол жеткізуге рұқсат беріңіз. Арал медиасеансты қолдайтын таңдалған қолданбаның ойнату күйін ғана көрсетеді.</string>
+    <string name="island_access_hint">HaloTV үшін хабарландыруларға қол жеткізуге рұқсат беріңіз. Арал медиасеансты қолдайтын таңдалған қолданбалардың ойнату күйін көрсетеді.</string>
     <string name="island_access_manual">Теледидар баптауларындағы арнайы рұқсаттардан хабарландыруларға қол жеткізуді табыңыз. Мұндай баптау болмаса, музыка көрсетілмейді.</string>
     <string name="island_transfers">Телефоннан фото мен бейне</string>
     <string name="island_updates">Жаңартуларды жүктеу</string>
@@ -26,4 +26,7 @@
     <string name="island_position_center">Жоғарыда ортада</string>
     <string name="island_position_right">Жоғарыда оң жақта</string>
     <string name="island_position_left">Төменде сол жақта</string>
+    <string name="island_sources_selected">Таңдалған қолданбалар: %1$d</string>
+    <string name="island_sources_hint">Бірнеше қолданбаны таңдауға болады. Ойнатылып жатқан музыка бірінші көрсетіледі.</string>
+    <string name="island_sources_done">Дайын</string>
 </resources>

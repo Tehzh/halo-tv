@@ -59,7 +59,7 @@ class QuizInventoryTest {
         }
     }
     @Test fun everyFilterHasEnoughUniqueQuestionsAndHonoursHistory() {
-        for (stage in 0..4) for (subject in 0..3) {
+        for (stage in listOf(0) + QuizOptions.stages.map { it.first }) for ((subject) in QuizOptions.subjects) {
             val seen = mutableSetOf<String>()
             repeat(2) { n ->
                 val round = QuizBank.round(seen, Random(stage * 100 + subject * 10 + n), stage, subject)

@@ -27,4 +27,8 @@
     <string name="lite_guard_off">Захист · вимкнено</string>
     <string name="lite_guard_waiting">Захист · дозволено, службу не підключено</string>
     <string name="lite_guard_connected">Захист · службу підключено</string>
+    <string name="lite_shortcuts">Ярлики на робочому столі</string>
+    <string name="lite_shortcuts_hint">Можна вибрати до трьох ярликів. Зніміть один, щоб додати інший.</string>
+    <string name="lite_shuffle_wallpaper">Змінити шпалери</string>
+    <string name="lite_shuffle_unavailable">У цій групі немає інших шпалер.</string>
 </resources>

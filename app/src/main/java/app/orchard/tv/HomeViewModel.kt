@@ -1,6 +1,10 @@
 package app.orchard.tv
 
 import android.app.Application
+import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
+import android.widget.Toast
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
@@ -26,6 +30,7 @@ import app.orchard.tv.apps.TileArtFactory
 import app.orchard.tv.apps.folderEntry
 import app.orchard.tv.apps.sourceEntry
 import app.orchard.tv.settings.AerialSettings
+import app.orchard.tv.settings.DesktopShortcut
 import app.orchard.tv.settings.Restricted
 import app.orchard.tv.settings.RestrictedKind
 import app.orchard.tv.guard.KidsWatch
@@ -36,6 +41,9 @@ import app.orchard.tv.system.HomeStatus
 import app.orchard.tv.system.NetworkStatus
 import app.orchard.tv.system.SourceKind
 import app.orchard.tv.system.SystemProbe
+import app.orchard.tv.system.NetKind
+import app.orchard.tv.system.BackgroundCleaner
+import app.orchard.tv.system.LaunchFallback
 import app.orchard.tv.system.TvSource
 import app.orchard.tv.system.VolumeStatus
 import app.orchard.tv.ui.home.PinMode
@@ -44,6 +52,7 @@ import app.orchard.tv.ui.home.TileFaces
 import app.orchard.tv.ui.theme.Glyph
 import app.orchard.tv.ui.theme.canvasDensity
 import app.orchard.tv.wallpaper.Wallpapers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -58,24 +67,41 @@ private const val POLL_QUIET_MS = 400L
 
 sealed interface Overlay {
     data object None : Overlay
-    data object Feedback : Overlay
-    data class Announcement(val notice: app.orchard.tv.announcements.RemoteAnnouncement, val fromControlCenter: Boolean = false) : Overlay
-    data class ControlCenter(val page: CcPage = CcPage.Main) : Overlay
+    data class Support(val startInFeedback: Boolean = false) : Overlay
+    data class ControlCenter(
+        val page: CcPage = CcPage.Main,
+        val focusSupport: Boolean = false,
+        val inputsFromDesktop: Boolean = false,
+        val focusInputSettings: Boolean = false,
+        val focusSettings: Boolean = false,
+        val returnFrom: CcPage? = null,
+    ) : Overlay {
+        fun back(): Overlay = when (page) {
+            CcPage.Main -> None
+            CcPage.Inputs -> if (inputsFromDesktop) None else copy(page = CcPage.Main, focusInputSettings = false, returnFrom = page)
+            CcPage.InputSettings -> if (returnFrom == CcPage.Main) copy(page = CcPage.Main, returnFrom = page)
+                else copy(page = CcPage.Inputs, focusInputSettings = true, returnFrom = null)
+            CcPage.Update, CcPage.Setup -> copy(page = CcPage.Main, returnFrom = page)
+        }
+    }
+    data object Power : Overlay
     /** [inFolder]: the menu was opened inside that folder, and closes back to it. */
     data class AppMenu(val key: String, val anchor: Rect, val inFolder: String? = null) : Overlay
     data class Folder(val id: String) : Overlay
     data object HiddenApps : Overlay
-    data object Wallpaper : Overlay
+    data class Wallpaper(val returnTo: SettingsEntry? = null) : Overlay
     /** Each entry starts a new wallpaper session, even when its destination is the same. */
     class WallpaperPicker(val localVideos: Boolean? = null) : Overlay {
         val initialCategory: Int get() = if (localVideos == true) 1 else 0
     }
-    data class Pin(val mode: PinMode, val fixedFrost: Boolean = false, val onDone: () -> Unit) : Overlay
+    data class Pin(val mode: PinMode, val fixedFrost: Boolean = false, val cancelTo: Overlay = None, val onDone: () -> Unit) : Overlay
     /** Setting up Kids and Elders mode (Restricted), from Personalize. */
-    data object Kids : Overlay
+    data class Kids(val kind: RestrictedKind) : Overlay
 }
 
 enum class CcPage { Main, Inputs, InputSettings, Update, Setup }
+
+enum class SettingsEntry(val category: Int) { HiddenApps(1), HomeUnlock(1), Family(5), PinEnable(5), PinDisable(5), Elders(9) }
 
 /**
  * Tiles a cold start reads whole before showing Home (two rows and a half, as many as can show);
@@ -166,6 +192,15 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
      */
     var homeBounce by mutableStateOf(false)
 
+    /**
+     * The screen is off with Home still resumed: some firmwares go to standby without pausing the
+     * activity. The wallpaper's film stops then, as it would in an app: a film without sound keeps
+     * time by elapsedRealtime, which counts the sleep, and after a night in standby it woke 15.9 h
+     * into a video of a few minutes and every frame was dropped as late (Hisense VIDAA_TV T963D4,
+     * Android 11, issue #1789, the reporter's log).
+     */
+    var screenOff by mutableStateOf(false)
+
     /** In front for the wallpaper's film: resumed, or only bouncing off Home (homeBounce). */
     val filmFront: Boolean get() = resumed || homeBounce
 
@@ -213,7 +248,6 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         CustomIcons.onChange(customIconsChanged)
         // Library pictures that arrived, or the library turned on or off.
         viewModelScope.launch { snapshotFlow { IconLibrary.version }.drop(1).collect { reload() } }
-        offerSetupOnce()
         // An input's device or name, chosen from its tile's menu or the phone page.
         viewModelScope.launch { snapshotFlow { SourceLooks.all }.drop(1).collect { if (loaded) arrange() } }
         // An app renamed on the phone page.
@@ -221,7 +255,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { snapshotFlow { AerialSettings.previewApps }.drop(1).collect { if (loaded) arrange() } }
         // Into or out of Kids and Elders mode, or its tiles chosen: another Home.
         viewModelScope.launch {
-            snapshotFlow { listOf(Restricted.active, Restricted.enabled, Restricted.allowed, overlay == Overlay.Kids, AerialSettings.pinSet) }.drop(1).collect {
+            snapshotFlow { listOf(Restricted.active, Restricted.enabled, Restricted.allowed, overlay is Overlay.Kids, AerialSettings.pinSet) }.drop(1).collect {
                 if (loaded) { arrange(); prepareFaces() }
             }
         }
@@ -242,37 +276,15 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // Existing artwork has headroom for the 10% enlargement. Only rebuild faces;
             // do not rescan installed apps or reload icon-library artwork on each size choice.
-            snapshotFlow { AerialSettings.compactDockCorners to AerialSettings.dockSize }.drop(1).collect {
+            snapshotFlow { AerialSettings.compactDockCorners to AerialSettings.homeDockSize }.drop(1).collect {
                 if (loaded) prepareFaces()
             }
         }
     }
 
-    /**
-     * Installed from the APK alone (issue #213): nothing granted Aerial what install.sh does, and
-     * Home is still the stock launcher. Control Center's setup page says how to finish, once, a
-     * few seconds in, when Home Guard would have bound if it were on.
-     */
-    fun offerSetupOnce() {
-        val prefs = context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-        if (prefs.getBoolean("setup_offered", false)) return
-        viewModelScope.launch {
-            delay(4_000)
-            if (prefs.getBoolean("setup_offered", false)) return@launch
-            // The new-install guide explains these choices first; never place a setup sheet
-            // behind it, where it would appear unexpectedly on completion.
-            if (app.orchard.tv.ui.home.FirstRunGuideStore.shouldShow(context)) return@launch
-            val granted = context.checkCallingOrSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-            val status = SystemProbe.homeStatus(context)
-            if (status == HomeStatus.NotDefault && !granted && (overlay != Overlay.None || screensaverVisible)) return@launch
-            prefs.edit().putBoolean("setup_offered", true).apply()
-            if (status == HomeStatus.NotDefault && !granted) overlay = Overlay.ControlCenter(CcPage.Setup)
-        }
-    }
-
     /** PackageManager's change counter when the list was last loaded (Android 8+). */
     private var packagesSeen = 0
+    private var catalogNeedsRetry = false
 
     /**
      * Apps installed or removed while Aerial was in the background (from an app store in front)
@@ -280,7 +292,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
      * (issue #55). Before Android 8 there is no change counter; the reload is cheap, tiles are cached.
      */
     fun reloadIfPackagesChanged() {
-        if (!loaded || loadJob?.isActive == true || packageCheckJob?.isActive == true) return
+        if (loadJob?.isActive == true || packageCheckJob?.isActive == true) return
+        if (!loaded || catalogNeedsRetry) { reload(); return }
         packageCheckJob = viewModelScope.launch {
             val changed = withContext(Dispatchers.IO) {
                 Build.VERSION.SDK_INT < 26 || runCatching {
@@ -295,17 +308,18 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
             val ctx = context
-            if (Build.VERSION.SDK_INT >= 26) packagesSeen = withContext(Dispatchers.IO) {
+            catalogNeedsRetry = true
+            val scannedSequence = if (Build.VERSION.SDK_INT >= 26) withContext(Dispatchers.IO) {
                 runCatching { ctx.packageManager.getChangedPackages(0)?.sequenceNumber }.getOrNull() ?: packagesSeen
-            }
+            } else packagesSeen
             val started = SystemClock.uptimeMillis()
             // The inputs are probed while the apps load: one after the other, a cold start waited
             // for both in turn (0.1-0.8 s more on the TVs in issues #452, #454, #537).
             val probe = ++sourceProbe
-            val probing = async(Dispatchers.Default) { SystemProbe.sources(ctx) }
+            val probing = async(Dispatchers.Default) { readSources(ctx) }
             // A cold start reads only the first rows' tiles whole; the rest follow just after.
             val first: ((Set<String>) -> Set<String>)? = if (loaded) null else { installed -> store.leading(LEADING_TILES, installed) }
-            all = AppCatalog.load(ctx, first)
+            all = readHomeCatalog { AppCatalog.load(ctx, first) } ?: return@launch
             // Where it went: waiting for a thread, the package queries, the tiles, then waiting for
             // the main thread (busy with Home's first frames on a cold start).
             val (from, queried, done) = AppCatalog.lastTiming
@@ -313,7 +327,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             DiagLog.i("${all.size} apps in ${now - started} ms (wait ${from - started}, queries ${queried - from}, " +
                 "tiles ${done - queried}, main ${now - done})")
             val found = probing.await()
-            if (probe == sourceProbe || sources.isEmpty()) updateSources(found)
+            if (found != null && (probe == sourceProbe || sources.isEmpty())) updateSources(found)
             arrange()
             prepareFaces()
             val wasLoaded = loaded
@@ -329,11 +343,13 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             val waiting = all.count { it.art.placeholder }
             if (waiting > 0) {
                 val rest = SystemClock.uptimeMillis()
-                all = AppCatalog.load(ctx)
+                all = readHomeCatalog { AppCatalog.load(ctx) } ?: return@launch
                 arrange()
                 prepareFaces()
                 DiagLog.i("$waiting more tiles in ${SystemClock.uptimeMillis() - rest} ms")
             }
+            packagesSeen = scannedSequence
+            catalogNeedsRetry = false
             refreshIconLibrary()
         }
     }
@@ -414,14 +430,13 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 ?: TileArtFactory.forFolder(shown).also { folderArt[folder.id] = shown to it }
             folderEntry(folder, art)
         }
-        // With a PIN set the phone page can set the mode up too.
-        val kids = Restricted.enabled || overlay == Overlay.Kids || AerialSettings.pinSet
+        // Keep drawable tiles ready for the TV's family profiles and editor.
+        val kids = Restricted.enabled || overlay is Overlay.Kids || AerialSettings.pinSet
         kidsCandidates = if (!kids) emptyList() else {
             val unpinned = shownSources.filter { it.id !in AerialSettings.pinnedSources }.map { sourceEntry(context, it) }
             arrangement.home.flatMap { e -> e.folder?.let { arrangement.folders[it.id].orEmpty() } ?: listOf(e) } +
                 arrangement.hidden + unpinned
         }
-        AppCatalog.kidsCandidates = kidsCandidates
         if (kids) noteKidsPackages()
         apps = when {
             Restricted.active -> Restricted.allowed.mapNotNull { key -> kidsCandidates.firstOrNull { it.key == key } }
@@ -451,43 +466,47 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Leaves Kids and Elders mode for now, once the PIN is right; it comes back by itself. The PIN
+     * Leaves the current mode after the correct PIN. The PIN
      * also unlocks the rest, as any PIN entry does: the parent who just typed it was asked again on
      * opening Settings right after (issue #718). Locked again as ever, on an app, the screensaver,
      * standby or Home.
      */
     fun leaveKidsMode() {
+        if (!Restricted.kidsActive) {
+            Restricted.suspend()
+            overlay = Overlay.None
+            return
+        }
         overlay = Overlay.Pin(PinMode.Unlock) {
             Restricted.suspend()
             overlay = Overlay.None
         }
     }
 
-    /** Control Center changes mode only after configuration; switching or leaving requires PIN. */
+    /** Enter a configured mode directly. Changing or leaving an active profile still needs its PIN. */
     fun toggleRestricted(kind: RestrictedKind) {
-        if (!AerialSettings.pinSet || Restricted.allowedFor(kind).isEmpty()) {
-            android.widget.Toast.makeText(context, R.string.halo_kids_configure_first, android.widget.Toast.LENGTH_LONG).show()
+        if (!Restricted.canEnter(kind)) {
+            val message = if (kind == RestrictedKind.Kids) R.string.halo_kids_configure_first else R.string.kids_pick_first
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
             return
         }
         val action = {
-            if (Restricted.active && Restricted.kind == kind) Restricted.turnOff()
-            else {
-                Restricted.chooseKind(kind)
-                Restricted.chooseBlockOthers(kind == RestrictedKind.Kids)
-                if (!Restricted.enabled) Restricted.chooseEnabled(true)
-                Restricted.start()
-            }
+            if (Restricted.active && Restricted.kind == kind) Restricted.suspend()
+            else Restricted.enter(kind)
             overlay = Overlay.None
             homeResetPending = true
             KidsWatch.poke()
         }
-        overlay = Overlay.Pin(PinMode.Verify) { action() }
+        if (Restricted.kidsActive) verifyParentIfConfigured(action = action) else action()
     }
 
     /** Opens the mode's setup: with the PIN, or choosing one first, since leaving the mode needs it. */
-    fun setUpKidsMode() {
-        if (!AerialSettings.pinSet) overlay = Overlay.Pin(PinMode.Create, fixedFrost = true) { overlay = Overlay.Kids }
-        else whenUnlocked { overlay = Overlay.Kids }
+    fun setUpKidsMode(kind: RestrictedKind) {
+        val returnTo = Overlay.Wallpaper(if (kind == RestrictedKind.Kids) SettingsEntry.Family else SettingsEntry.Elders)
+        val editor = Overlay.Kids(kind)
+        if (kind == RestrictedKind.Kids && !AerialSettings.pinSet) {
+            overlay = Overlay.Pin(PinMode.Create, fixedFrost = true, cancelTo = returnTo) { overlay = editor }
+        } else whenUnlocked(cancelTo = returnTo) { overlay = editor }
     }
 
     /** An app or folder on Home, or an app inside a folder. */
@@ -540,6 +559,70 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     var notice by mutableStateOf<String?>(null); private set
     var noticeGlyph by mutableStateOf(Glyph.Power); private set
     private var noticeJob: Job? = null
+    private var wallpaperShuffle: Job? = null
+    private var manualCleanup: Job? = null
+
+    fun runDesktopShortcut(action: DesktopShortcut, onOpen: (Intent) -> Unit) {
+        if (overlay != Overlay.None || screensaverVisible || Restricted.active) return
+        when (action) {
+            DesktopShortcut.Source -> overlay = Overlay.ControlCenter(CcPage.Inputs, inputsFromDesktop = true)
+            DesktopShortcut.Network -> openNetworkSettings(onOpen)
+            DesktopShortcut.Clean -> cleanBackground()
+            DesktopShortcut.Power -> overlay = Overlay.Power
+            DesktopShortcut.Wallpaper -> shuffleWallpaper()
+        }
+    }
+
+    fun openNetworkSettings(onOpen: (Intent) -> Unit) = verifyParentIfConfigured {
+        val pages = SystemProbe.networkSettingsIntents(context, ethernet = network.kind == NetKind.Ethernet)
+        LaunchFallback.arm(pages.drop(1))
+        onOpen(pages.first())
+    }
+
+    fun cleanBackground() {
+        if (Restricted.active || manualCleanup?.isActive == true) return
+        manualCleanup = viewModelScope.launch {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            fun available() = ActivityManager.MemoryInfo().also(am::getMemoryInfo).availMem
+            val (before, result) = withContext(Dispatchers.IO) { available() to BackgroundCleaner.clean(context) }
+            val message = when (result.outcome) {
+                BackgroundCleaner.Outcome.Unsupported -> context.getString(R.string.home_clean_unsupported)
+                BackgroundCleaner.Outcome.Protected -> context.getString(R.string.home_clean_protected)
+                BackgroundCleaner.Outcome.Failed -> context.getString(R.string.home_clean_failed)
+                BackgroundCleaner.Outcome.Busy -> context.getString(R.string.home_clean_busy)
+                BackgroundCleaner.Outcome.Done -> if (result.requested == 0) context.getString(R.string.home_clean_none) else {
+                    delay(1200)
+                    val changeMb = withContext(Dispatchers.IO) { (available() - before) / (1024 * 1024) }
+                    val delta = if (changeMb >= 0) "+$changeMb" else "$changeMb"
+                    context.getString(if (result.limitedVisibility) R.string.home_clean_limited else R.string.home_clean_result, result.requested, delta)
+                }
+            }
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun shuffleWallpaper() {
+        if (Restricted.active || wallpaperShuffle?.isActive == true || noteHomeLocked()) return
+        val aerial = if (Wallpapers.selectedId == Wallpapers.LIVE)
+            app.orchard.tv.ui.home.LiveFilm.onHome?.spot()?.first ?: Wallpapers.liveSpot()?.first else null
+        val video = if (Wallpapers.isVideo()) app.orchard.tv.ui.home.HomeVideo.start()?.first else null
+        overlay = Overlay.None
+        wallpaperShuffle = viewModelScope.launch {
+            try {
+                val online = network.kind != NetKind.Offline
+                if (online && Wallpapers.selectedId == Wallpapers.BING_ROTATION) notify(context.getString(R.string.cc_wallpaper_switching), Glyph.Photo)
+                if (!Wallpapers.shuffleOnHome(aerial, video, online) {
+                        app.orchard.tv.ui.home.LiveFilm.onHome?.snapshotForSwitch?.invoke()
+                    })
+                    notify(context.getString(R.string.cc_wallpaper_unavailable), Glyph.Photo)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                DiagLog.e("Wallpaper shortcut failed", e)
+                notify(context.getString(R.string.cc_wallpaper_unavailable), Glyph.Photo)
+            }
+        }
+    }
 
     fun notify(text: String, glyph: Glyph = Glyph.Power) {
         notice = text
@@ -621,12 +704,20 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         if (sourceJob?.isActive == true || sources.isNotEmpty() && SystemClock.elapsedRealtime() - sourcesReadAt < maxAgeMs) return
         sourceJob = viewModelScope.launch {
             val probe = ++sourceProbe
-            val found = withContext(Dispatchers.Default) { SystemProbe.sources(context) }
+            val found = withContext(Dispatchers.Default) { readSources(context) } ?: return@launch
             sourcesReadAt = SystemClock.elapsedRealtime()
             if (probe == sourceProbe || sources.isEmpty()) {
                 if (updateSources(found)) arrange()
             }
         }
+    }
+
+    private fun readSources(ctx: Context): List<TvSource>? = try {
+        SystemProbe.sources(ctx)
+    } catch (failure: Exception) {
+        if (failure is CancellationException) throw failure
+        DiagLog.i("input scan unavailable: ${failure.javaClass.simpleName}")
+        null
     }
 
     private fun updateSources(found: List<TvSource>): Boolean {
@@ -712,23 +803,32 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         brightness = Brightness.adjust(context, direction)
     }
 
-    fun toggleMute() {
-        SystemProbe.toggleMute(context)
-        volume = SystemProbe.volume(context)
-    }
-
     /** On a locked Home, says so (where it is unlocked) and returns true: the caller opens no menu. */
     fun noteHomeLocked(): Boolean {
-        if (!AerialSettings.homeLocked) return false
-        notify(context.getString(R.string.home_locked_notice), Glyph.Shield)
+        if (!AerialSettings.homeAppearanceLocked) return false
+        notify(context.getString(R.string.desktop_locked_settings), Glyph.Shield)
         return true
     }
 
     /** Runs [action] at once, or after the parental PIN in a restricted mode. */
-    fun whenUnlocked(action: () -> Unit) {
-        if (!Restricted.active || !AerialSettings.locked) action()
-        else overlay = Overlay.Pin(PinMode.Unlock, fixedFrost = overlay == Overlay.Wallpaper || overlay is Overlay.WallpaperPicker) {
+    fun whenUnlocked(cancelTo: Overlay = if (overlay is Overlay.Support) Overlay.Support() else Overlay.None, action: () -> Unit) {
+        if (!Restricted.kidsActive || !AerialSettings.locked) action()
+        else overlay = Overlay.Pin(PinMode.Unlock, fixedFrost = overlay is Overlay.Wallpaper || overlay is Overlay.WallpaperPicker,
+            cancelTo = cancelTo) {
             overlay = Overlay.None
+            action()
+        }
+    }
+
+    /** System settings and parental credentials require fresh verification for each request. */
+    fun verifyParentIfConfigured(cancelTo: Overlay = overlay, action: () -> Unit) {
+        if (!AerialSettings.pinSet) {
+            action()
+            return
+        }
+        val settingsBackdrop = cancelTo is Overlay.Wallpaper || cancelTo is Overlay.WallpaperPicker || cancelTo is Overlay.Kids
+        overlay = Overlay.Pin(PinMode.Verify, fixedFrost = settingsBackdrop, cancelTo = cancelTo) {
+            overlay = cancelTo
             action()
         }
     }
@@ -786,3 +886,18 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
+
+/** A restarting package service can reject a healthy query. Keep the previous list after two failures. */
+internal suspend fun <T : Any> readHomeCatalog(retryDelayMs: Long = 1_000L, read: suspend () -> T): T? {
+    repeat(2) { attempt ->
+        try {
+            return read()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            DiagLog.i("app scan failed (attempt ${attempt + 1}): ${failure.javaClass.simpleName}")
+            if (attempt == 0) delay(retryDelayMs)
+        }
+    }
+    return null
+}

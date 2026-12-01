@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# This is the retained upstream Aerial workflow. HaloTV has a distinct package and launcher guard.
+if [ "${HALO_USE_UPSTREAM_AERIAL:-}" != "1" ]; then
+    echo "这是上游 Aerial 脚本。HaloTV 安装请看 README.md；独立版守护诊断请用 tools/halo-guard.sh。" >&2
+    exit 2
+fi
 # Install Aerial on a TV over ADB and make it the home screen.
 #
 #   TV=<tv-ip> tools/install.sh               # standard build (declares HOME)

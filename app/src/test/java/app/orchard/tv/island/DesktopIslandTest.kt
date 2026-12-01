@@ -1,5 +1,15 @@
 package app.orchard.tv.island
 
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSession
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.view.KeyEvent
+
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -27,9 +37,12 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
 import app.orchard.tv.R
+import app.orchard.tv.guard.RevivalListener
 import app.orchard.tv.settings.AerialSettings
 import app.orchard.tv.ui.components.Pressable
 import app.orchard.tv.ui.home.CleanStyleClock
@@ -42,6 +55,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
@@ -80,6 +94,7 @@ class DesktopIslandTest {
                     DesktopIsland(
                         onHome.value, preferences, island, settings, { dock.requestFocus() }, { opened += it },
                         Modifier.align(Alignment.TopEnd).testTag("island"),
+                        mediaCallbackHandler = android.os.Handler(android.os.Looper.getMainLooper()),
                     )
                     LaunchedEffect(Unit) { withFrameNanos { }; dock.requestFocus() }
                 }
@@ -117,12 +132,13 @@ class DesktopIslandTest {
 
     @Test fun clockReportsPlacedGreetingAndTracksLargerClockText() {
         val scale = mutableFloatStateOf(1f)
+        val clock = mutableStateOf(LocalDateTime.of(2026, 11, 19, 8, 15))
         val bounds = IslandClockBounds()
         compose.runOnUiThread {
             host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
             host!!.get().setContent {
                 Box(Modifier.fillMaxSize()) {
-                    CleanStyleClock(LocalDateTime.of(2026, 11, 19, 8, 15),
+                    CleanStyleClock(clock,
                         modifier = Modifier.padding(start = 86.dp, top = 56.dp)
                             .graphicsLayer(scaleX = scale.floatValue, scaleY = scale.floatValue,
                                 transformOrigin = TransformOrigin(0f, 0f)),
@@ -153,9 +169,10 @@ class DesktopIslandTest {
             AerialSettings.chooseShowHomeTime(true)
             AerialSettings.chooseShowHomeDate(true)
             AerialSettings.chooseShowLunarDate(true)
+            val clock = mutableStateOf(now)
             activity.setContent {
                 civilDate = dateText(now)
-                CleanStyleClock(now, Modifier.width(480.dp), alignment = alignment.value, scale = 1.4f, islandBounds = bounds)
+                CleanStyleClock(clock, Modifier.width(480.dp), alignment = alignment.value, scale = 1.4f, islandBounds = bounds)
             }
         }
         val lunarDate = host!!.get().getString(R.string.lunar_date_value, "十月十一")
@@ -209,6 +226,78 @@ class DesktopIslandTest {
         island().assertDoesNotExist()
         dock().assertIsFocused()
         compose.runOnIdle { assertEquals(null, islandTransfers.begin(IslandTask.Photos)) }
+    }
+
+    @Test fun pausedMusicRetainsFocusUntilTheSessionStopsAndRestoresHome() {
+        show()
+        val activity = host!!.get()
+        val session = MediaSession(activity, "panel")
+        val controller = MediaController(activity, session.sessionToken)
+        val shadow = shadowOf(controller)
+        val supported = PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_SKIP_TO_NEXT
+        fun state(value: Int) = PlaybackState.Builder().setState(value, 0L, 1f).setActions(supported).build()
+        try {
+            compose.runOnIdle {
+                shadowOf(activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                    .setNotificationListenerAccessGranted(ComponentName(activity, RevivalListener::class.java), true)
+                shadow.setPackageName("music.selected")
+                shadow.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, "Album track").build())
+                shadow.setPlaybackState(state(PlaybackState.STATE_PLAYING))
+                shadowOf(activity.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager).addController(controller)
+                preferences.change { it.copy(enabled = true, musicPackages = setOf("music.selected")) }
+            }
+            island().assertExists()
+            dock().performKeyInput { pressKey(Key.DirectionUp) }
+            compose.onNodeWithTag("settings").performKeyInput { pressKey(Key.DirectionUp) }
+            island().assertIsFocused()
+            fun holdOk() = compose.runOnIdle {
+                val now = android.os.SystemClock.uptimeMillis()
+                fun key(action: Int, repeat: Int) = KeyEvent(now, now + repeat * 500, action,
+                    KeyEvent.KEYCODE_DPAD_CENTER, repeat)
+                activity.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, 0))
+                activity.dispatchKeyEvent(key(KeyEvent.ACTION_DOWN, 1))
+                activity.dispatchKeyEvent(key(KeyEvent.ACTION_UP, 0))
+            }
+            holdOk()
+            fun button(res: Int) = compose.onNodeWithText(activity.getString(res))
+            button(R.string.island_media_previous).assertIsNotEnabled()
+            button(R.string.island_media_pause).assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+            val next = button(R.string.island_media_next)
+            next.assertIsFocused()
+            for (actions in listOf(PlaybackState.ACTION_SKIP_TO_NEXT, supported)) {
+                compose.runOnIdle {
+                    val changing = PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).setActions(actions).build()
+                    shadow.setPlaybackState(changing)
+                    shadow.executeOnPlaybackStateChanged(changing)
+                }
+                next.assertIsFocused()
+            }
+            button(R.string.island_media_collapse).performClick()
+            island().assertIsFocused()
+            holdOk()
+            button(R.string.island_media_pause).assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+            assertEquals(PlaybackState.ACTION_PAUSE, shadowOf(controller.transportControls).lastPerformedAction)
+            compose.runOnIdle {
+                val paused = state(PlaybackState.STATE_PAUSED)
+                shadow.setPlaybackState(paused)
+                shadow.executeOnPlaybackStateChanged(paused)
+            }
+            button(R.string.island_media_play).assertExists()
+            assertEquals(1, shadow.callbacks.size)
+            button(R.string.island_media_collapse).performClick()
+            button(R.string.island_media_controls).assertDoesNotExist()
+            island().assertIsFocused()
+            compose.runOnIdle {
+                val stopped = state(PlaybackState.STATE_STOPPED)
+                shadow.setPlaybackState(stopped)
+                shadow.executeOnPlaybackStateChanged(stopped)
+            }
+            island().assertDoesNotExist()
+            dock().assertIsFocused()
+            compose.runOnIdle { onHome.value = false }
+            compose.waitForIdle()
+            assertTrue(shadow.callbacks.isEmpty())
+        } finally { session.release() }
     }
 
     @Test fun activeTransfersAreHiddenOffHomeAndNotReplayedOnReturn() {

@@ -17,18 +17,18 @@ import javax.net.ssl.SSLSocketFactory
 
 /**
  * HTTP for Lite's downloads (icon library, weather). Android 4.1-4.4 support TLS 1.2 but leave it
- * off, and most sites now refuse anything older: [open] turns on every TLS version the system has.
+ * off, and most sites now refuse anything older: [open] enables TLS 1.2 where the provider supports it.
  */
 object Net {
-    private var roots: ByteArray? = null
+    @Volatile private var roots: ByteArray? = null
 
     fun init(context: android.content.Context) {
-        if (Build.VERSION.SDK_INT < 24) roots = context.resources.openRawResource(R.raw.wallpaper_roots).use { it.readBytes() }
+        if (Build.VERSION.SDK_INT < 24 && roots == null) roots = context.resources.openRawResource(R.raw.wallpaper_roots).use { it.readBytes() }
     }
 
     /** Keep system trust and hostname checks; add current public CA roots missing from old firmware. */
-    private fun trust(): Array<javax.net.ssl.TrustManager>? {
-        val pem = roots ?: return null
+    private fun trust(pem: ByteArray?): Array<javax.net.ssl.TrustManager>? {
+        if (pem == null) return null
         val system = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm())
         system.init(null as java.security.KeyStore?)
         val original = system.trustManagers.filterIsInstance<javax.net.ssl.X509TrustManager>().first()
@@ -49,10 +49,14 @@ object Net {
         })
     }
 
-    private val tls: SSLSocketFactory? by lazy {
-        if (Build.VERSION.SDK_INT >= 24) null
-        else runCatching { AllProtocols(SSLContext.getInstance("TLS").apply { init(null, trust(), null) }.socketFactory) }.getOrNull()
-    }
+    private fun makeTls(pem: ByteArray?): SSLSocketFactory =
+        AllProtocols(SSLContext.getInstance("TLS").apply { init(null, trust(pem), null) }.socketFactory)
+
+    // A request made during process startup must not cache a factory without the later CA roots.
+    private val systemTls by lazy { makeTls(null) }
+    private val wallpaperTls by lazy { runCatching { makeTls(requireNotNull(roots)) }.getOrElse { systemTls } }
+    private val tls: SSLSocketFactory?
+        get() = if (Build.VERSION.SDK_INT >= 24) null else if (roots == null) systemTls else wallpaperTls
 
     fun open(url: String): HttpURLConnection = (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = 8_000
@@ -62,15 +66,19 @@ object Net {
 
     private const val TEXT_LIMIT = 4_000_000L
     private const val IMAGE_LIMIT = 8_000_000L
+    private const val TRANSFER_MS = 120_000L
+    private fun deadline() = android.os.SystemClock.elapsedRealtime() + TRANSFER_MS
 
     /** Reads at most [limit] bytes; also stop a sheet worker after it is interrupted. */
-    internal fun copyBounded(input: InputStream, output: OutputStream, limit: Long): Long {
+    internal fun copyBounded(input: InputStream, output: OutputStream, limit: Long, deadlineMs: Long = deadline()): Long {
         require(limit >= 0)
         val buffer = ByteArray(16 * 1024)
         var count = 0L
         while (true) {
             if (Thread.currentThread().isInterrupted) throw InterruptedIOException("download interrupted")
+            if (android.os.SystemClock.elapsedRealtime() >= deadlineMs) throw java.net.SocketTimeoutException("Download timed out")
             val n = input.read(buffer)
+            if (android.os.SystemClock.elapsedRealtime() >= deadlineMs) throw java.net.SocketTimeoutException("Download timed out")
             if (n < 0) break
             if (n == 0) continue
             count += n
@@ -81,6 +89,7 @@ object Net {
     }
 
     fun bytes(url: String, limit: Long): ByteArray {
+        val deadlineMs = deadline()
         val c = open(url)
         try {
             if (c.responseCode !in 200..299) error("HTTP ${c.responseCode}")
@@ -88,7 +97,7 @@ object Net {
             require(expected <= limit) { "download exceeds size limit" }
             return c.inputStream.use { input ->
                 val output = ByteArrayOutputStream()
-                val count = copyBounded(input, output, limit)
+                val count = copyBounded(input, output, limit, deadlineMs)
                 check(expected < 0 || count == expected) { "incomplete download" }
                 output.toByteArray()
             }
@@ -99,6 +108,7 @@ object Net {
 
     /** Publish only a complete, bounded download; a failure leaves the previous file intact. */
     fun download(url: String, to: File) {
+        val deadlineMs = deadline()
         val parent = requireNotNull(to.parentFile)
         val tmp = File.createTempFile(to.name.padEnd(3, '_'), ".part", parent)
         try {
@@ -107,7 +117,7 @@ object Net {
                 if (c.responseCode !in 200..299) error("HTTP ${c.responseCode}")
                 val expected = c.contentLength.toLong()
                 require(expected <= IMAGE_LIMIT) { "download exceeds size limit" }
-                val count = c.inputStream.use { input -> java.io.FileOutputStream(tmp).use { copyBounded(input, it, IMAGE_LIMIT) } }
+                val count = c.inputStream.use { input -> java.io.FileOutputStream(tmp).use { copyBounded(input, it, IMAGE_LIMIT, deadlineMs) } }
                 check(expected < 0 || count == expected) { "incomplete download" }
             } finally { c.disconnect() }
             if (Thread.currentThread().isInterrupted) throw InterruptedIOException("download interrupted")
@@ -117,14 +127,19 @@ object Net {
 
 }
 
-/** Turns on every protocol the system supports, TLS 1.2 included where it is off by default. */
+/** Retains enabled TLS versions and enables supported modern versions on older providers. */
 class AllProtocols(private val base: SSLSocketFactory) : SSLSocketFactory() {
     private fun on(s: Socket): Socket {
-        if (s is SSLSocket) s.enabledProtocols = s.supportedProtocols.filter { it.startsWith("TLS") }.toTypedArray()
+        if (s is SSLSocket) {
+            val supported = s.supportedProtocols
+            val modern = listOf("TLSv1.2", "TLSv1.3").filter { it in supported }
+            s.enabledProtocols = (s.enabledProtocols.filter { it.startsWith("TLS") } + modern).distinct().toTypedArray()
+        }
         return s
     }
     override fun getDefaultCipherSuites(): Array<String> = base.defaultCipherSuites
     override fun getSupportedCipherSuites(): Array<String> = base.supportedCipherSuites
+    override fun createSocket(): Socket = on(base.createSocket())
     override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean) = on(base.createSocket(s, host, port, autoClose))
     override fun createSocket(host: String, port: Int) = on(base.createSocket(host, port))
     override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int) = on(base.createSocket(host, port, localHost, localPort))

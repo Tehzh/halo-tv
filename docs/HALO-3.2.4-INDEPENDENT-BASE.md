@@ -42,4 +42,4 @@ Final release build, unit-test and lint pipeline: BUILD SUCCESSFUL. Standard and
 
 All three signed APKs passed v1/v2 verification with the existing independent certificate, ZIP integrity and zipalign checks. Installed package names, edition metadata, API levels and internal codes were verified. No migration manifest or DEX entries remain; bundled phone assets match the cleaned source. Full builds contain both dex metadata assets with the current package and version code. Standard is 7,527,203 bytes; Guard 7,526,768 bytes; Lite 2,297,055 bytes.
 
-Desktop delivery: `/Users/bilinggg/Desktop/HaloTV-3.2.4-测试版`, including APKs, hashes, package/test audit JSON and Chinese test notes. No TV/emulator runs. The official release increases codes to 222 / 78 so these test installations can update. Official package hashes and verification are distributed with the release.
+Desktop delivery: `~/Desktop/HaloTV-3.2.4-测试版`, including APKs, hashes, package/test audit JSON and Chinese test notes. No TV/emulator runs. The official release increases codes to 222 / 78 so these test installations can update. Official package hashes and verification are distributed with the release.

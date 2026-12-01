@@ -70,6 +70,8 @@ class IslandSettingsTest {
             val apps = listOf(
                 AppEntry("com.netease.cloudmusic.tv", "网易云音乐",
                     ComponentName("com.netease.cloudmusic.tv", "Music"), true, true, art),
+                AppEntry("example.music", "节拍播放器",
+                    ComponentName("example.music", "Player"), true, true, art),
             )
             activity.setContent {
                 var category by remember { mutableIntStateOf(8) }
@@ -78,9 +80,9 @@ class IslandSettingsTest {
                 val remoteRow = remember { FocusRequester() }
                 val scroll = rememberScrollState()
                 Row(Modifier.fillMaxSize().height(430.dp)) {
-                    SettingsSidebar(category, -1, remote, remoteRow, onRecent = {}, islandFirstFocus = island) { category = it }
+                    SettingsSidebar(category, remote, remoteRow, remember { FocusRequester() }, island, remember { FocusRequester() }) { category = it }
                     Column(Modifier.weight(1f).verticalScroll(scroll).latestBringIntoView(scroll)) {
-                        if (category == 8) IslandSettings(preferences, apps, island)
+                        if (category == 8) IslandSettings(preferences, apps, island) { it() }
                     }
                 }
                 LaunchedEffect(Unit) { withFrameNanos { }; island.requestFocus() }
@@ -126,12 +128,22 @@ class IslandSettingsTest {
         key(Key.DirectionDown)
         key(Key.DirectionCenter)
         compose.onNodeWithText("网易云音乐").assertExists()
-        val dialogMusic = hasAnyAncestor(isDialog()) and isFocused() and hasAnyDescendant(hasText("网易云音乐"))
-        compose.onNode(dialogMusic, useUnmergedTree = true).performKeyInput { pressKey(Key.DirectionCenter) }
-        assertEquals("com.netease.cloudmusic.tv", preferences.options.musicPackage)
+        val dialogMusic = hasAnyAncestor(isDialog()) and isFocused()
+        compose.onNode(dialogMusic and hasAnyDescendant(hasText("网易云音乐")), useUnmergedTree = true)
+            .performKeyInput { pressKey(Key.DirectionCenter) }
+        assertEquals(setOf("com.netease.cloudmusic.tv"), preferences.options.musicPackages)
+        compose.onNode(isDialog()).assertExists()
+        for (direction in listOf(Key.DirectionDown, Key.DirectionCenter)) {
+            compose.onNode(dialogMusic, useUnmergedTree = true).performKeyInput { pressKey(direction) }
+        }
+        assertEquals(setOf("com.netease.cloudmusic.tv", "example.music"), preferences.options.musicPackages)
+        for (direction in listOf(Key.DirectionRight, Key.DirectionCenter)) {
+            compose.onNode(dialogMusic, useUnmergedTree = true).performKeyInput { pressKey(direction) }
+        }
         compose.onNode(isDialog()).assertDoesNotExist()
-        val source = host!!.get().getString(R.string.island_source)
+        val activity = host!!.get()
+        val source = activity.getString(R.string.island_source)
         compose.onNode(isFocused() and hasAnyDescendant(hasText(source)), useUnmergedTree = true).assertExists()
-        compose.onNodeWithText("网易云音乐").assertExists()
+        compose.onNodeWithText(activity.getString(R.string.island_sources_selected, 2)).assertExists()
     }
 }

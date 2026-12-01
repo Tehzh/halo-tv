@@ -25,7 +25,7 @@ import java.net.SocketTimeoutException
 import javax.net.ssl.SSLException
 import kotlin.math.roundToInt
 
-enum class WeatherKind { Clear, PartlyCloudy, Cloudy, Fog, Rain, Snow, Thunder }
+enum class WeatherKind { Clear, PartlyCloudy, Cloudy, Fog, Rain, Snow, Thunder, Unknown }
 
 /** [high] and [low] are today's, shown under the large clock; null in a reading saved by an older version. */
 data class WeatherNow(val celsius: Int, val kind: WeatherKind, val day: Boolean, val high: Int? = null, val low: Int? = null)
@@ -46,8 +46,6 @@ object Weather {
     /** After a failed reading; only checked when Home comes to the front (issue #1576). */
     private const val RETRY_MS = 3 * 60 * 1000L
     private const val RELOCATE_MS = 24 * 60 * 60 * 1000L
-    /** A reading older than this is not shown at all. */
-    private const val STALE_MS = 24 * 60 * 60 * 1000L
     /** Stands for "no high or low" in the prefs. */
     private const val NONE = Int.MIN_VALUE
 
@@ -81,7 +79,7 @@ object Weather {
         prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         place = prefs.getString("place", null)
         chosen = prefs.getBoolean("chosen", false)
-        if (System.currentTimeMillis() - prefs.getLong("fetched_at", 0) < STALE_MS) {
+        if (WeatherCache.fresh(prefs)) {
             val kind = runCatching { WeatherKind.valueOf(prefs.getString("kind", null) ?: "") }.getOrNull()
             if (kind != null) now = WeatherNow(
                 prefs.getInt("celsius", 0), kind, prefs.getBoolean("day", true),
@@ -91,6 +89,8 @@ object Weather {
         }
     }
 
+    private var failures = 0
+    private val retryDelay get() = (RETRY_MS shl (failures - 1).coerceIn(0, 5)).coerceAtMost(REFRESH_MS)
     private var failed = false
 
     /** Like the daily photos: a failed reading is retried when the network connects (issue #129). */
@@ -98,7 +98,7 @@ object Weather {
         if (!started) return
         if (job?.isActive == true) return
         val since = SystemClock.elapsedRealtime() - lastAttempt
-        if (lastAttempt == 0L || since >= REFRESH_MS || (failed && (networkCameUp || since >= RETRY_MS))) refresh()
+        if (lastAttempt == 0L || since >= REFRESH_MS || (failed && (networkCameUp || since >= retryDelay))) refresh()
     }
 
     private var lastResult = "none"
@@ -113,19 +113,41 @@ object Weather {
             "read $readAgo; attempt $attemptedAgo, result=$lastResult, inFlight=${job?.isActive == true}"
     }
 
+    private class RefreshConnection {
+        private var cancelled = false
+        private var current: java.net.HttpURLConnection? = null
+        @Synchronized fun attach(connection: java.net.HttpURLConnection) {
+            if (cancelled) { connection.disconnect(); throw java.io.InterruptedIOException("Request cancelled") }
+            current = connection
+        }
+        @Synchronized fun cancel(): java.net.HttpURLConnection? {
+            cancelled = true
+            return current.also { current = null }
+        }
+        @Synchronized fun finish() { current = null }
+    }
+    private var activeConnection: RefreshConnection? = null
+    private val requestOnThread = ThreadLocal<RefreshConnection>()
+
     private fun refresh() {
         lastAttempt = SystemClock.elapsedRealtime().coerceAtLeast(1L)
         lastResult = "pending"
         job?.cancel()
+        activeConnection?.cancel()?.let { connection -> scope.launch(Dispatchers.IO) { runCatching { connection.disconnect() } } }
+        val owner = RefreshConnection()
+        activeConnection = owner
         val expected = revision()
         job = scope.launch {
             var why: String? = null
             val reading = withContext(Dispatchers.IO) {
-                runCatching { fetch(expected) }.onFailure { Log.w(TAG, "weather unavailable: ${reasonOf(it)}"); why = reasonOf(it) }.getOrNull()
+                requestOnThread.set(owner)
+                try {
+                    runCatching { fetch(expected) }.onFailure { Log.w(TAG, "weather unavailable: ${reasonOf(it)}"); why = reasonOf(it) }.getOrNull()
+                } finally { requestOnThread.remove(); owner.finish() }
             }
             if (revision() != expected) return@launch
-            prefs.getString("place", null)?.let { place = it }
             failed = reading == null
+            failures = if (failed) (failures + 1).coerceAtMost(6) else 0
             lastResult = if (reading != null) "success" else "failed ($why)"
             if (reading != null) {
                 now = reading
@@ -137,7 +159,8 @@ object Weather {
                     putInt("high", reading.high ?: NONE)
                     putInt("low", reading.low ?: NONE)
                 }
-            }
+            } else if (!WeatherCache.fresh(prefs)) now = null
+            place = prefs.getString("place", null)
         }
     }
 
@@ -173,26 +196,29 @@ object Weather {
                 // The services name the city in English ("Foshan"); in China, say it as the owner would.
                 // A name the table spells otherwise, or a district's, stayed in pinyin among Chinese
                 // text (Hisense 43E3G, issue #1195): then the main listed place at that point names it.
-                val zh = city?.takeIf { guess.cn && Locale.getDefault().language == "zh" }
+                val matched = city?.takeIf { guess.cn && Locale.getDefault().language == "zh" }
                     ?.let {
                         (Cities.near(app, it, lat.toDouble(), lon.toDouble(), km = 80.0, ascii = true)
-                            ?: Cities.mainNear(app, lat.toDouble(), lon.toDouble(), km = 20.0))?.name
+                            ?: Cities.mainNear(app, lat.toDouble(), lon.toDouble(), km = 20.0))
                     }
-                locationWrite(expected) {
-                    putFloat("lat", lat); putFloat("lon", lon)
-                    putString("place", zh ?: city)
-                    putLong("located_at", System.currentTimeMillis())
+                // The forecast and the translated place refer to the same point.
+                if (matched != null) {
+                    lat = matched.lat.toFloat()
+                    lon = matched.lon.toFloat()
+                }
+                synchronized(locationLock) {
+                    if (locationRevision == expected) WeatherCache.storeLocatedCity(prefs, lat, lon, matched?.name ?: city)
                 }
             }
         }
         require(lat.isFinite() && lat in -90f..90f && lon.isFinite() && lon in -180f..180f) { "Choose a weather city in HaloTV settings" }
-        val json = ForecastRequest.load(lat, lon)
+        val json = ForecastRequest.load(lat, lon) { requestOnThread.get()?.attach(it) }
         val current = json.getJSONObject("current")
         val daily = json.optJSONObject("daily")
         fun today(key: String) = daily?.optJSONArray(key)?.optDouble(0)?.takeIf { !it.isNaN() }?.roundToInt()
         return WeatherNow(
             celsius = current.getDouble("temperature_2m").roundToInt(),
-            kind = kindOf(current.getInt("weather_code")),
+            kind = kindOf(current.optInt("weather_code", -1)),
             day = current.optInt("is_day", 1) == 1,
             high = today("temperature_2m_max"),
             low = today("temperature_2m_min"),
@@ -250,6 +276,7 @@ object Weather {
             if (city != null) {
                 Log.i(TAG, "chosen place $name moved to the city of that name")
                 putFloat("lat", city.lat.toFloat()); putFloat("lon", city.lon.toFloat())
+                remove("fetched_at")
             }
         }
         return city
@@ -270,13 +297,7 @@ object Weather {
                     val q = URLEncoder.encode(name.trim(), "UTF-8")
                     val results = JSONObject(get("https://geocoding-api.open-meteo.com/v1/search?name=$q&count=10&language=zh&format=json"))
                         .optJSONArray("results")
-                    val all = (0 until (results?.length() ?: 0)).map { results!!.getJSONObject(it) }
-                    // The most populous of the name, a seat before a village where neither says: GeoNames
-                    // codes some cities as plain places, so "jinzhou" took 晋州, a county seat in Hebei
-                    // (PPLA3, no population), over 锦州 in Liaoning (PPL, 1.5 million; issue #1367).
-                    fun seat(it: JSONObject) = it.optString("feature_code").let { c -> c.startsWith("PPLA") || c == "PPLC" }
-                    val best = all.maxWithOrNull(compareBy<JSONObject>({ it.optLong("population") }, { seat(it) }, { -all.indexOf(it) }))
-                    best?.let { Triple(it.getDouble("latitude"), it.getDouble("longitude"), it.optString("name").ifBlank { name.trim() }) }
+                    Cities.geocoded(results, name.trim())
                 }.onFailure { Log.w(TAG, "could not look up $name", it) }.getOrNull()
         } ?: return false
         return withContext(Dispatchers.Main) {
@@ -299,9 +320,11 @@ object Weather {
     fun useNetworkLocation() {
         synchronized(locationLock) {
             locationRevision++; cityRequest++
-            prefs.edit { putBoolean("chosen", false); remove("lat"); remove("lon"); remove("located_at") }
+            WeatherCache.resetToNetwork(prefs)
         }
         chosen = false
+        now = null
+        place = null
         refresh()
     }
 
@@ -313,33 +336,9 @@ object Weather {
         45, 48 -> WeatherKind.Fog
         in 71..77, 85, 86 -> WeatherKind.Snow
         in 95..99 -> WeatherKind.Thunder
-        else -> WeatherKind.Rain // drizzle, rain and showers: 51..67, 80..82
+        in 51..67, in 80..82 -> WeatherKind.Rain
+        else -> WeatherKind.Unknown
     }
 
-    /**
-     * Android before 7.1 does not trust the Let's Encrypt root these hosts use; they answer the
-     * same over plain HTTP (allowed for them in network_security_config.xml). A handshake that
-     * never answers goes the same way: MiTV-MFTR0 on 1.98 timed out in the TLS handshake to
-     * open-meteo for hours, while a PC on the same network read it in a second (issue #1576, also
-     * #1555 #1487 #1538).
-     */
-    private fun get(url: String): String = try {
-        read(url)
-    } catch (e: IOException) {
-        if (e !is SSLException && e !is SocketTimeoutException) throw e
-        read(url.replaceFirst("https://", "http://"))
-    }
-
-    private fun read(url: String): String {
-        val c = CompatibleHttp.open(url)
-        c.connectTimeout = 8_000
-        c.readTimeout = 10_000
-        return try {
-            val code = c.responseCode
-            if (code !in 200..299) throw HttpStatus(code)
-            c.inputStream.use { it.readBytes().decodeToString() }
-        } finally {
-            c.disconnect()
-        }
-    }
+    private fun get(url: String): String = CompatibleHttp.text(url, 256 * 1024) { requestOnThread.get()?.attach(it) }
 }

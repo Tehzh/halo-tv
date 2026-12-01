@@ -13,6 +13,7 @@ internal class AppInfoSheet(
     close: () -> Unit,
     name: String,
     pkg: String,
+    verifySettings: (() -> Unit) -> Unit,
 ) : Sheet(context, close) {
     init {
         addView(View(context).apply { setBackgroundColor(0x73000000) }, LayoutParams(-1, -1))
@@ -47,19 +48,26 @@ internal class AppInfoSheet(
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.pxi(18f) })
         if (removable) {
             button(Glyph.Trash, context.getString(R.string.menu_uninstall), destructive = true) {
-                if (!SystemIntents.requestUninstall(context, pkg)) {
-                    Toast.makeText(context, R.string.lite_system_uninstall_unavailable, Toast.LENGTH_LONG).show()
+                val uninstall = {
+                    if (!SystemIntents.requestUninstall(context, pkg)) {
+                        Toast.makeText(context, R.string.lite_system_uninstall_unavailable, Toast.LENGTH_LONG).show()
+                    }
                 }
+                if (pkg == context.packageName) verifySettings(uninstall) else uninstall()
             }
         }
         button(Glyph.Info, context.getString(R.string.lite_system_app_details)) {
-            if (!SystemIntents.openApplicationDetails(context, pkg)) {
-                Toast.makeText(context, R.string.lite_system_app_details_unavailable, Toast.LENGTH_LONG).show()
+            verifySettings {
+                if (!SystemIntents.openApplicationDetails(context, pkg)) {
+                    Toast.makeText(context, R.string.lite_system_app_details_unavailable, Toast.LENGTH_LONG).show()
+                }
             }
         }
         button(Glyph.Gear, context.getString(R.string.cc_system_settings)) {
-            if (!SystemIntents.openSettings(context)) {
-                Toast.makeText(context, R.string.lite_system_settings_unavailable, Toast.LENGTH_LONG).show()
+            verifySettings {
+                if (!SystemIntents.openSettings(context)) {
+                    Toast.makeText(context, R.string.lite_system_settings_unavailable, Toast.LENGTH_LONG).show()
+                }
             }
         }
         focusFirst()

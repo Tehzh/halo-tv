@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import app.orchard.tv.system.BootOpen
+import app.orchard.tv.ui.home.QuizOptions
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -37,6 +39,7 @@ sealed interface KidsLock {
 
     /** The day's minutes are used up. */
     data object DayUsed : KidsLock
+    data object QuizLimit : KidsLock
 
     /** Outside the hours the TV may be watched: [RestrictedRules.startMinute] to [RestrictedRules.endMinute]. */
     data object Late : KidsLock
@@ -56,13 +59,18 @@ data class RestrictedRules(
     /** Minutes of watching before a break of [breakMinutes]. */
     val breakEvery: Int = 0,
     val breakMinutes: Int = KidsTime.BREAK_MINUTES,
+    val breakRequiresQuiz: Boolean = true,
+    val quizDailyLimit: Int = QuizRenewals.UNSET,
 ) {
-    val any: Boolean get() = weekdayMinutes > 0 || weekendMinutes > 0 || endMinute > 0 || breakEvery > 0
+    fun quizLimitSpent(used: Int): Boolean = breakRequiresQuiz && breakEvery > 0 && QuizRenewals.spent(quizDailyLimit, used)
+
+    val sessionMinutes: Int get() = if (breakRequiresQuiz || breakMinutes > 0) breakEvery else 0
+    val any: Boolean get() = weekdayMinutes > 0 || weekendMinutes > 0 || endMinute > 0 || sessionMinutes > 0
 
     /** Within what the TV can keep: a day at most, a window that ends after it starts. */
     val valid: Boolean get() = weekdayMinutes in 0..KidsTime.DAY && weekendMinutes in 0..KidsTime.DAY &&
         startMinute in 0 until KidsTime.DAY && (endMinute == 0 || endMinute in startMinute + 1 until KidsTime.DAY) &&
-        breakEvery in 0..KidsTime.DAY && breakMinutes in 1..120
+        breakEvery in 0..KidsTime.DAY && breakMinutes in 0..120 && quizDailyLimit in QuizRenewals.UNSET..QuizRenewals.MAX
 }
 
 /** What has been watched: kept per day, in wall-clock and watching milliseconds. */
@@ -74,6 +82,8 @@ data class KidsUsage(
     val breakUntil: Long = 0,
     /** A parent allowed watching until then whatever the limits say (wall clock); 0 for none. */
     val allowUntil: Long = 0,
+    val quizRenewalsUsed: Int = 0,
+    val earnedSession: Boolean = false,
 )
 
 /**
@@ -105,6 +115,7 @@ object KidsTime {
         if (late(rules, at)) return KidsLock.Late
         val limit = limitMinutes(rules, at.toLocalDate())
         if (limit > 0 && usage.usedMs >= limit * 60_000L) return KidsLock.DayUsed
+        if (usage.breakUntil == Long.MAX_VALUE && rules.quizLimitSpent(usage.quizRenewalsUsed)) return KidsLock.QuizLimit
         if (usage.breakUntil > now) return KidsLock.Break(usage.breakUntil)
         return null
     }
@@ -115,26 +126,49 @@ object KidsTime {
     /**
      * How long from [now] watching can go on before a lock, if one is coming: the day's minutes
      * left, the latest hour, the next break, or the end of a parent's allowance when the rules
-     * would lock then. Null when nothing will lock today.
+     * would lock then. Look through the next local day so midnight warnings use the new limits.
      */
     fun untilLockMs(rules: RestrictedRules, usage: KidsUsage, now: Long, zone: ZoneId = ZoneId.systemDefault()): Long? {
         if (lock(rules, usage, now, zone) != null) return 0
-        val at = Instant.ofEpochMilli(now).atZone(zone).toLocalDateTime()
         if (usage.allowUntil > now) {
-            // Watching does not count against the limits meanwhile only in that nothing locks;
-            // the minutes still add up, so look at the end of the allowance as it will be then.
-            val end = usage.copy(usedMs = usage.usedMs + (usage.allowUntil - now), allowUntil = 0)
-            return if (ruleLock(rules, end, usage.allowUntil, zone) != null) usage.allowUntil - now else null
+            // The allowance postpones enforcement, not the viewing counters. Project both
+            // through its expiry, using only the new day's viewing if midnight was crossed.
+            val expiry = usage.allowUntil
+            val grace = expiry - now
+            val dayStart = Instant.ofEpochMilli(expiry).atZone(zone).toLocalDate()
+                .atStartOfDay(zone).toInstant().toEpochMilli()
+            val start = if (now < dayStart) KidsUsage() else usage
+            val watched = expiry - maxOf(dayStart, now)
+            val end = start.copy(usedMs = start.usedMs + watched, continuousMs = start.continuousMs + watched, allowUntil = 0)
+            if (rules.sessionMinutes > 0 && end.continuousMs >= rules.sessionMinutes * 60_000L) return grace
+            return untilLockMs(rules, end, expiry, zone)?.let { grace + it }
         }
-        val left = mutableListOf<Long>()
-        val limit = limitMinutes(rules, at.toLocalDate())
-        if (limit > 0) left += limit * 60_000L - usage.usedMs
+        if (!rules.any) return null
+        val date = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val tomorrow = date.plusDays(1)
+        val midnight = tomorrow.atStartOfDay(zone).toInstant().toEpochMilli()
+        val today = lockBeforeReset(rules, usage, now, midnight, date, zone)
+        if (today != null) return today
+        val resetUsage = KidsUsage()
+        val untilMidnight = midnight - now
+        if (ruleLock(rules, resetUsage, midnight, zone) != null) return untilMidnight
+        val nextMidnight = tomorrow.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        return lockBeforeReset(rules, resetUsage, midnight, nextMidnight, tomorrow, zone)?.let { untilMidnight + it }
+    }
+
+    private fun lockBeforeReset(
+        rules: RestrictedRules, usage: KidsUsage, now: Long, midnight: Long, date: LocalDate, zone: ZoneId,
+    ): Long? {
+        val untilReset = midnight - now
+        var left = untilReset
+        val limit = limitMinutes(rules, date)
+        if (limit > 0) left = minOf(left, limit * 60_000L - usage.usedMs)
         if (rules.endMinute > 0) {
-            val cutoff = at.toLocalDate().atTime(rules.endMinute / 60, rules.endMinute % 60).atZone(zone).toInstant().toEpochMilli()
-            left += cutoff - now
+            val cutoff = date.atTime(rules.endMinute / 60, rules.endMinute % 60).atZone(zone).toInstant().toEpochMilli()
+            left = minOf(left, cutoff - now)
         }
-        if (rules.breakEvery > 0) left += rules.breakEvery * 60_000L - usage.continuousMs
-        return left.filter { it > 0 }.minOrNull()
+        if (rules.sessionMinutes > 0) left = minOf(left, rules.sessionMinutes * 60_000L - usage.continuousMs)
+        return left.coerceAtLeast(0L).takeIf { it < untilReset }
     }
 
     /**
@@ -142,12 +176,19 @@ object KidsTime {
      * starts once the continuous watching reaches the rules' length, and an idle stretch as long
      * as a break counts as one.
      */
-    fun advance(rules: RestrictedRules, usage: KidsUsage, watchedMs: Long, idleMs: Long, now: Long): KidsUsage {
+    fun advance(rules: RestrictedRules, usage: KidsUsage, watchedMs: Long, idleMs: Long, now: Long, quiz: Boolean = false): KidsUsage {
         var u = usage
+        if (u.breakUntil in 1..now) u = u.copy(breakUntil = 0, continuousMs = 0)
+        val restMinutes = rules.breakMinutes.takeIf { it > 0 } ?: BREAK_MINUTES
+        if (!u.earnedSession && u.breakUntil == 0L && idleMs >= restMinutes * 60_000L) {
+            u = u.copy(continuousMs = 0)
+        }
         if (watchedMs > 0) u = u.copy(usedMs = u.usedMs + watchedMs, continuousMs = u.continuousMs + watchedMs)
-        if (idleMs >= rules.breakMinutes * 60_000L) u = u.copy(continuousMs = 0)
-        if (rules.breakEvery > 0 && u.continuousMs >= rules.breakEvery * 60_000L && u.allowUntil <= now) {
-            u = u.copy(continuousMs = 0, breakUntil = now + rules.breakMinutes * 60_000L)
+        if ((quiz || rules.breakMinutes > 0) && rules.sessionMinutes > 0 && u.breakUntil == 0L &&
+            u.continuousMs >= rules.sessionMinutes * 60_000L && u.allowUntil <= now
+        ) {
+            u = u.copy(continuousMs = if (quiz) u.continuousMs else 0,
+                earnedSession = false, breakUntil = if (quiz) Long.MAX_VALUE else now + rules.breakMinutes * 60_000L)
         }
         return u
     }
@@ -156,8 +197,8 @@ object KidsTime {
 /**
  * Kids and Elders mode (issues #133 #604 #159 #863 #718 #1013): a Home with only the tiles chosen
  * here, nothing to rearrange, Control Center without settings, and for children optional time
- * limits. Starting it takes nothing; leaving it takes the parental PIN, and only until Aerial's
- * screensaver starts, the screen goes off or Aerial restarts ([suspended]).
+ * limits. Entering a configured mode is immediate. An authenticated exit persists until someone
+ * enters again or the chosen startup profile comes due on the next power cycle.
  *
  * The owner's own Home (order, folders, hidden apps) is never touched: the mode keeps its own list.
  * Compose state, written on the main thread only; Home Guard reads it in the same process.
@@ -170,6 +211,7 @@ object Restricted {
     /** Set up and turned on: Home starts in the mode unless a parent left it ([suspended]). */
     var enabled by mutableStateOf(false); private set
     var kind by mutableStateOf(RestrictedKind.Kids); private set
+    var startupKind by mutableStateOf<RestrictedKind?>(null); private set
 
     /** Tile keys (AppEntry.key) shown in the mode, in Home's order. */
     var allowed by mutableStateOf<List<String>>(emptyList()); private set
@@ -189,13 +231,15 @@ object Restricted {
     var elderReminderMinutes by mutableIntStateOf(0); private set
     fun chooseElderReminder(minutes: Int) { elderReminderMinutes = minutes.coerceIn(0, 1440); prefs().edit { putInt("elder_reminder", elderReminderMinutes) } }
 
-    /** A parent left the mode with the PIN; it comes back by itself (see [rearm]). Not kept. */
+    /** Persisted so an authenticated exit survives returning Home and restarting the process. */
     var suspended by mutableStateOf(false); private set
 
     /** In the mode now. */
     val active: Boolean get() = enabled && !suspended && allowed.isNotEmpty()
+    val kidsActive: Boolean get() = active && kind == RestrictedKind.Kids
 
     var usage by mutableStateOf(KidsUsage()); private set
+    private lateinit var restClock: RestClock
     private var usageDay = ""
 
     /** The lock now, recomputed by KidsWatch; null while not locked or not [active]. */
@@ -207,39 +251,53 @@ object Restricted {
     /** A warning for Home to show while it is in front (KidsWatch); counts up for each new one. */
     var warning by mutableStateOf<Pair<String, Long>?>(null)
 
-    /** Columns on Home in the mode: bigger tiles. */
-    const val COLUMNS = 4
+    internal var desktop by mutableStateOf(FamilyDesktop()); private set
+    val elderHome: Boolean get() = active && kind == RestrictedKind.Elders
+
+    internal fun chooseDesktop(options: FamilyDesktop) {
+        if (options == desktop) return
+        desktop = options
+        options.write(prefs())
+    }
 
     fun init(context: Context) {
         if (started) return
         started = true
         app = context.applicationContext
         val p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        restClock = RestClock(app, p)
+        desktop = FamilyDesktop.read(p)
         enabled = p.getBoolean("enabled", false)
         suspended = p.getBoolean("suspended", false)
         kind = RestrictedKind.of(p.getString("kind", null))
+        startupKind = RestrictedKind.entries.firstOrNull { it.key == p.getString("startup_kind", null) }
         allowed = p.getString("allowed_" + kind.key, p.getString("allowed", null))?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
         allowedPackages = p.getStringSet("allowed_packages", null)?.toSet() ?: emptySet()
         sourcePlayers = p.getStringSet("source_players", null)?.toSet() ?: emptySet()
-        blockOthers = p.getBoolean("block_others", true)
+        blockOthers = p.getBoolean("block_others_" + kind.key, p.getBoolean("block_others", kind == RestrictedKind.Kids))
         rules = RestrictedRules(
-            weekdayMinutes = p.getInt("weekday_minutes", 0),
-            weekendMinutes = p.getInt("weekend_minutes", 0),
-            startMinute = p.getInt("start_minute", KidsTime.DEFAULT_START),
-            endMinute = p.getInt("end_minute", 0),
-            breakEvery = p.getInt("break_every", 0),
-            breakMinutes = p.getInt("break_minutes", KidsTime.BREAK_MINUTES),
-        ).takeIf { it.valid } ?: RestrictedRules()
+            weekdayMinutes = p.getInt("weekday_minutes", 0).coerceIn(0, 1440),
+            weekendMinutes = p.getInt("weekend_minutes", 0).coerceIn(0, 1440),
+            startMinute = p.getInt("start_minute", KidsTime.DEFAULT_START).coerceIn(0, 1439),
+            endMinute = p.getInt("end_minute", 0).coerceIn(0, 1439),
+            breakEvery = p.getInt("break_every", 0).coerceIn(0, 1440),
+            breakMinutes = p.getInt("break_minutes", KidsTime.BREAK_MINUTES).coerceIn(0, 120),
+            breakRequiresQuiz = p.getBoolean("break_requires_quiz", true),
+            quizDailyLimit = p.getInt(QuizRenewals.LIMIT_KEY, QuizRenewals.UNSET).coerceIn(QuizRenewals.UNSET, QuizRenewals.MAX),
+        ).let { stored -> if (stored.endMinute > 0 && stored.startMinute >= stored.endMinute)
+            stored.copy(startMinute = 0) else stored }
         elderReminderMinutes = p.getInt("elder_reminder", 0).coerceIn(0, 1440)
         quizRewardMax = p.getInt("quiz_reward_max", 10).coerceIn(1, 120)
-        quizStage = p.getInt("quiz_stage", 0).coerceIn(0, 4)
-        quizSubject = p.getInt("quiz_subject", 0).coerceIn(0, 3)
+        quizStage = QuizOptions.stage(p.getInt("quiz_stage", 0))
+        quizSubject = QuizOptions.subject(p.getInt("quiz_subject", 0))
         usageDay = p.getString("usage_day", "") ?: ""
         usage = KidsUsage(
             usedMs = p.getLong("used_ms", 0),
             continuousMs = p.getLong("continuous_ms", 0),
             breakUntil = p.getLong("break_until", 0),
             allowUntil = p.getLong("allow_until", 0),
+            quizRenewalsUsed = p.getInt(QuizRenewals.USED_KEY, 0).coerceAtLeast(0),
+            earnedSession = p.getBoolean("earned_session", p.getInt(QuizRenewals.USED_KEY, 0) > 0 && p.getLong("break_until", 0) == 0L),
         )
         rollDay(System.currentTimeMillis())
     }
@@ -247,8 +305,8 @@ object Restricted {
 
     var quizStage by mutableIntStateOf(0); private set
     var quizSubject by mutableIntStateOf(0); private set
-    fun chooseQuizStage(value: Int) { quizStage = value.coerceIn(0, 4); prefs().edit { putInt("quiz_stage", quizStage) } }
-    fun chooseQuizSubject(value: Int) { quizSubject = value.coerceIn(0, 3); prefs().edit { putInt("quiz_subject", quizSubject) } }
+    fun chooseQuizStage(value: Int) { quizStage = QuizOptions.stage(value); prefs().edit { putInt("quiz_stage", quizStage) } }
+    fun chooseQuizSubject(value: Int) { quizSubject = QuizOptions.subject(value); prefs().edit { putInt("quiz_subject", quizSubject) } }
 
     var quizRewardMax by mutableIntStateOf(10); private set
     fun chooseQuizRewardMax(minutes: Int) {
@@ -257,17 +315,53 @@ object Restricted {
     }
     fun completeQuiz(reward: Int): Boolean {
         val now = System.currentTimeMillis()
-        val cap = minOf(quizRewardMax, reward.coerceAtLeast(1), rules.breakEvery.coerceAtLeast(1))
-        val remaining = limitToday(now).let { if (it == 0) cap else ((it * 60_000L - usage.usedMs).coerceAtLeast(0L) / 60_000L).toInt() }
-        val awarded = minOf(cap, remaining)
-        saveUsage(usage.copy(breakUntil = 0L, continuousMs = ((rules.breakEvery - awarded).coerceAtLeast(0)) * 60_000L, allowUntil = 0L))
-        lock = lockNow(now)
-        return awarded > 0 && lock == null
+        // A parent may have granted time or the daily/bedtime limit may have changed while
+        // the result screen was up. Only the current quiz break can award watching time.
+        if ((lockNow(now) as? KidsLock.Break)?.untilMs != Long.MAX_VALUE) return false
+        val awardMs = QuizRenewals.awardMs(rules.quizDailyLimit, usage.quizRenewalsUsed,
+            reward, quizRewardMax, rules.breakEvery, limitToday(now), usage.usedMs)
+        if (awardMs == 0L) return false
+        // Close the quiz and record the award in the same durable write, before granting access.
+        val next = usage.copy(earnedSession = true, breakUntil = 0, continuousMs = rules.breakEvery * 60_000L - awardMs,
+                allowUntil = 0, quizRenewalsUsed = QuizRenewals.afterAward(usage.quizRenewalsUsed))
+        if (KidsTime.lock(rules, next, now) != null || !saveUsage(next, durable = true)) return false
+        lock = null
+        return true
     }
 
     private fun prefs() = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    fun canEnter(target: RestrictedKind): Boolean =
+        allowedFor(target).isNotEmpty() && (target == RestrictedKind.Elders || AerialSettings.pinSet)
+
+    fun chooseStartup(target: RestrictedKind?) {
+        if (target != null && !canEnter(target)) return
+        if (target == startupKind) return
+        if (target != null) BootOpen.noteFamilyHome(app)
+        startupKind = target
+        prefs().edit { putString("startup_kind", target?.key) }
+    }
+
+    /** Call from unlocked Home. Returning from an app, updating or reopening Settings is not a power cycle. */
+    fun enterOnPowerOn(): Boolean {
+        val target = startupKind ?: return false
+        if (!canEnter(target) || !BootOpen.familyDue(app)) return false
+        enter(target)
+        BootOpen.noteFamilyHome(app)
+        // Entering the family desktop handles this wake. A later PIN exit must stay on Home.
+        if (AerialSettings.hasBootTarget) BootOpen.noteOpened(app, openedTarget = false)
+        return true
+    }
+
+    internal fun enter(target: RestrictedKind) {
+        if (!canEnter(target)) return
+        chooseKind(target)
+        if (!enabled) chooseEnabled(true)
+        start()
+    }
+
     fun chooseEnabled(on: Boolean) {
+        if (!on && startupKind == kind) chooseStartup(null)
         enabled = on
         // Turned on in setup: the parent is still there; the mode starts with "Start" or by itself.
         suspended = on
@@ -277,22 +371,35 @@ object Restricted {
     fun chooseKind(k: RestrictedKind) {
         if (kind == k) return
         val p = prefs()
-        p.edit { putString("allowed_" + kind.key, allowed.joinToString("\n")); putString("kind", k.key) }
+        val nextAllowed = allowedFor(k)
+        val nextBlock = p.getBoolean("block_others_" + k.key, k == RestrictedKind.Kids)
+        val sameTiles = allowed == nextAllowed
+        p.edit {
+            putString("allowed_" + kind.key, allowed.joinToString("\n"))
+            putBoolean("block_others_" + kind.key, blockOthers)
+            putString("kind", k.key)
+            putBoolean("block_others", nextBlock)
+            if (!sameTiles) putStringSet("allowed_packages", emptySet())
+        }
         kind = k
-        allowed = p.getString("allowed_" + k.key, "")?.split('\n')?.filter { it.isNotEmpty() } ?: emptyList()
-        allowedPackages = emptySet()
-        p.edit { putStringSet("allowed_packages", emptySet()) }
+        blockOthers = nextBlock
+        allowed = nextAllowed
+        if (!sameTiles) allowedPackages = emptySet()
     }
 
     fun chooseAllowed(keys: List<String>) {
         allowed = keys
         prefs().edit { putString("allowed_" + kind.key, keys.joinToString("\n")) }
+        if (keys.isEmpty() && startupKind == kind) chooseStartup(null)
     }
 
     /** Save the other mode's list without switching an active mode. */
     fun chooseAllowedFor(k: RestrictedKind, keys: List<String>) {
         if (k == kind) chooseAllowed(keys)
-        else prefs().edit { putString("allowed_" + k.key, keys.joinToString("\n")) }
+        else {
+            prefs().edit { putString("allowed_" + k.key, keys.joinToString("\n")) }
+            if (keys.isEmpty() && startupKind == k) chooseStartup(null)
+        }
     }
 
     fun allowedFor(k: RestrictedKind): List<String> = if (k == kind) allowed else
@@ -308,9 +415,15 @@ object Restricted {
         prefs().edit { putStringSet("allowed_packages", allowedPkgs); putStringSet("source_players", players) }
     }
 
-    fun chooseBlockOthers(on: Boolean) {
-        blockOthers = on
-        prefs().edit { putBoolean("block_others", on) }
+    fun blockOthersFor(target: RestrictedKind): Boolean =
+        if (target == kind) blockOthers else prefs().getBoolean("block_others_" + target.key, target == RestrictedKind.Kids)
+
+    fun chooseBlockOthers(on: Boolean, target: RestrictedKind = kind) {
+        if (target == kind) blockOthers = on
+        prefs().edit {
+            putBoolean("block_others_" + target.key, on)
+            if (target == kind) putBoolean("block_others", on)
+        }
     }
 
     /**
@@ -319,56 +432,87 @@ object Restricted {
      * nothing (MiTV-MFTR0, 2026-11-02).
      */
     fun chooseRules(r: RestrictedRules) {
-        if (r != rules && usage.allowUntil > 0) saveUsage(usage.copy(allowUntil = 0))
+        if (r != rules) {
+            val sessionChanged = r.breakEvery != rules.breakEvery || r.breakMinutes != rules.breakMinutes ||
+                r.breakRequiresQuiz != rules.breakRequiresQuiz
+            val next = if (sessionChanged) usage.copy(allowUntil = 0, breakUntil = 0, continuousMs = 0, earnedSession = false)
+                else usage.copy(allowUntil = 0)
+            if (next != usage) saveUsage(next)
+        }
         rules = r
         prefs().edit {
             putInt("weekday_minutes", r.weekdayMinutes); putInt("weekend_minutes", r.weekendMinutes)
             putInt("start_minute", r.startMinute); putInt("end_minute", r.endMinute)
             putInt("break_every", r.breakEvery); putInt("break_minutes", r.breakMinutes)
+            putBoolean("break_requires_quiz", r.breakRequiresQuiz)
+            putInt(QuizRenewals.LIMIT_KEY, r.quizDailyLimit)
         }
     }
 
     /** Into the mode, no PIN needed. */
-    fun start() { suspended = false; prefs().edit { putBoolean("suspended", false) } }
+    fun start() {
+        AerialSettings.relock()
+        suspended = false
+        prefs().edit { putBoolean("suspended", false) }
+    }
 
-    /** Out of it for now, once the PIN was right. */
-    fun suspend() { suspended = true; prefs().edit { putBoolean("suspended", true) } }
+    /**
+     * Out of it for now, once the PIN was right. A break being taken ends with it, as with an
+     * allowance: kept, it came back in full the moment the mode returned by itself (screensaver,
+     * screen off), which a parent who had just let the child off could not tell (issue #1724).
+     */
+    fun suspend() {
+        if (startupKind != null) BootOpen.noteFamilyHome(app)
+        suspended = true
+        prefs().edit().putBoolean("suspended", true).apply()
+        if (usage.breakUntil > System.currentTimeMillis()) saveUsage(usage.copy(breakUntil = 0, continuousMs = 0, earnedSession = false))
+    }
 
-    /** The mode comes back by itself: Aerial's screensaver started or the screen went off. */
-    fun rearm() { }
+    /** Full reset, including the other profile's startup preference, for parental PIN recovery. */
+    fun turnOff() {
+        chooseStartup(null)
+        chooseEnabled(false)
+    }
 
-    /** Turned off for good, from ADB when the PIN is forgotten (ConfigReceiver kids_off). */
-    fun turnOff() = chooseEnabled(false).also { suspended = false }
+    fun turnOffKids() {
+        if (startupKind == RestrictedKind.Kids) chooseStartup(null)
+        if (kind == RestrictedKind.Kids) chooseEnabled(false)
+    }
 
     private fun dayOf(now: Long) = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate().toString()
 
     /** A new day starts with nothing watched; a break or an allowance from yesterday is over. */
     private fun rollDay(now: Long) {
+        val corrected = restClock.corrected(usage.breakUntil)
+        if (corrected != usage.breakUntil) saveUsage(usage.copy(breakUntil = corrected))
         val day = dayOf(now)
         if (day == usageDay) return
         usageDay = day
-        saveUsage(KidsUsage(allowUntil = usage.allowUntil.takeIf { it > now } ?: 0))
+        val restingUntil = usage.breakUntil.takeIf { !rules.breakRequiresQuiz && it > now && it != Long.MAX_VALUE } ?: 0L
+        saveUsage(KidsUsage(breakUntil = restingUntil, allowUntil = usage.allowUntil.takeIf { it > now } ?: 0))
     }
 
-    fun saveUsage(u: KidsUsage) {
-        usage = u
-        prefs().edit {
+    internal fun saveUsage(u: KidsUsage) { saveUsage(u, durable = false) }
+
+    private fun saveUsage(u: KidsUsage, durable: Boolean): Boolean {
+        val editor = prefs().edit().apply {
             putString("usage_day", usageDay)
+            if (usage.breakUntil != u.breakUntil) restClock.record(this, u.breakUntil)
+            putBoolean("earned_session", u.earnedSession)
             putLong("used_ms", u.usedMs); putLong("continuous_ms", u.continuousMs)
             putLong("break_until", u.breakUntil); putLong("allow_until", u.allowUntil)
         }
+        if (!QuizRenewals.persist(editor, u.quizRenewalsUsed, durable)) return false
+        usage = u
+        return true
     }
 
     /** [watchedMs] more of watching, or [idleMs] of not watching, at [now]. */
     fun count(watchedMs: Long, idleMs: Long, now: Long) {
         rollDay(now)
-        val next = if (kind == RestrictedKind.Kids) {
-            var u = usage.copy(usedMs = usage.usedMs + watchedMs, continuousMs = usage.continuousMs + watchedMs)
-            if (rules.breakEvery > 0 && u.breakUntil == 0L && u.continuousMs >= rules.breakEvery * 60_000L) {
-                u = u.copy(breakUntil = Long.MAX_VALUE)
-            }
-            u
-        } else KidsTime.advance(rules.copy(weekdayMinutes = 0, weekendMinutes = 0, endMinute = 0, breakEvery = 0), usage, watchedMs, idleMs, now)
+        val sessionRules = if (kind == RestrictedKind.Kids) rules else rules.copy(breakEvery = 0)
+        val next = KidsTime.advance(sessionRules, usage, watchedMs, idleMs, now,
+            quiz = kind == RestrictedKind.Kids && rules.breakRequiresQuiz)
         if (next != usage) saveUsage(next)
     }
 
@@ -381,18 +525,18 @@ object Restricted {
                 .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         } else maxOf(now, usage.allowUntil) + minutes * 60_000L
         // A break being taken is over too; the watching starts counting toward the next one again.
-        saveUsage(usage.copy(allowUntil = until, breakUntil = 0, continuousMs = 0))
+        saveUsage(usage.copy(allowUntil = until, breakUntil = 0, continuousMs = 0, earnedSession = false))
         lock = null
     }
 
     fun lockNow(now: Long = System.currentTimeMillis()): KidsLock? {
         if (!active || kind == RestrictedKind.Elders) return null
         rollDay(now)
-        return KidsTime.lock(rules, usage.copy(allowUntil = 0), now)
+        return KidsTime.lock(rules, usage, now)
     }
 
     fun untilLockMs(now: Long = System.currentTimeMillis()): Long? =
-        if (!active || kind == RestrictedKind.Elders) null else KidsTime.untilLockMs(rules, usage.copy(allowUntil = 0), now)
+        if (!active || kind == RestrictedKind.Elders) null else KidsTime.untilLockMs(rules, usage, now)
 
     /** The day's limit, in minutes; 0 for none. */
     fun limitToday(now: Long = System.currentTimeMillis()): Int =

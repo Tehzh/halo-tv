@@ -7,12 +7,19 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Build
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 
-class FlipClockView(context: Context) : View(context) {
+class FlipClockView internal constructor(
+    context: Context,
+    outlineLargeDigits: Boolean,
+) : View(context) {
+    constructor(context: Context) : this(context, Build.VERSION.SDK_INT in 21..22)
+
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val digitTypeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+    private val legacyDigits = if (outlineLargeDigits) LegacyFlipClockDigits(context, digitTypeface, false) else null
     private val textTypeface = Typeface.create("sans-serif", Typeface.NORMAL)
     private val metrics = Paint.FontMetrics()
     private val card = RectF()
@@ -80,6 +87,7 @@ class FlipClockView(context: Context) : View(context) {
         val digitHalfHeight = cardSize * 1.17f * 0.45f
         val top = (digitCenterY - digitHalfHeight).coerceAtLeast(0f)
         val bottom = digitCenterY + digitHalfHeight
+        legacyDigits?.prepare(digitWidth, bottom - top, canvas.isHardwareAccelerated)
         var x = (w - clockWidth) * 0.5f
         for (index in 0..3) {
             card.set(x, top, x + digitWidth, bottom)
@@ -138,6 +146,11 @@ class FlipClockView(context: Context) : View(context) {
         canvas.save()
         canvas.clipRect(clip)
         if (fold != 1f) canvas.scale(1f, fold, card.centerX(), card.centerY())
+        if (legacyDigits != null) {
+            legacyDigits.draw(canvas, card, digit)
+            canvas.restore()
+            return
+        }
         paint.color = Color.rgb(244, 244, 244)
         paint.typeface = digitTypeface
         paint.textAlign = Paint.Align.CENTER

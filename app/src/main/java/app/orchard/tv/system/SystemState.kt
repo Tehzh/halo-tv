@@ -23,7 +23,7 @@ import app.orchard.tv.BuildConfig
 import app.orchard.tv.R
 import app.orchard.tv.guard.HomeGuardService
 
-enum class NetKind { Wifi, Ethernet, Offline }
+enum class NetKind { Wifi, Ethernet, Other, Offline }
 
 /** The network apps use by default. ConnectivityManager.activeNetwork only exists from Android 6.0. */
 fun ConnectivityManager.currentNetwork(): Network? {
@@ -124,7 +124,7 @@ object SystemProbe {
                 }
                 NetworkStatus(NetKind.Wifi, ssid, level, vpn)
             }
-            else -> NetworkStatus(NetKind.Ethernet, vpn = vpn)
+            else -> NetworkStatus(NetKind.Other, vpn = vpn)
         }
     }
 
@@ -133,7 +133,7 @@ object SystemProbe {
         return VolumeStatus(
             level = am.getStreamVolume(AudioManager.STREAM_MUSIC),
             max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
-            muted = if (Build.VERSION.SDK_INT >= 23) am.isStreamMute(AudioManager.STREAM_MUSIC) else legacyMuted,
+            muted = Build.VERSION.SDK_INT >= 23 && am.isStreamMute(AudioManager.STREAM_MUSIC),
             external = externalVolume,
         )
     }
@@ -151,9 +151,6 @@ object SystemProbe {
      */
     internal fun stuckStep(before: Int, after: Int, max: Int, muted: Boolean, direction: Int): Boolean =
         before == after && !muted && (if (direction > 0) before < max else before > 0)
-
-    /** Android 5.x has no way to read the mute state, so remember what Aerial last set. */
-    private var legacyMuted = false
 
     /**
      * Control Center's slider asks for no volume UI: it is its own, and with FLAG_SHOW_UI TCL's
@@ -173,7 +170,7 @@ object SystemProbe {
      * which needs a system permission: it threw and Control Center crashed at the first step (issue
      * #15). Setting the level is the way left there.
      */
-    fun adjustVolume(context: Context, direction: Int, fromKey: Boolean = false, showUi: Boolean = false) {
+    @Synchronized fun adjustVolume(context: Context, direction: Int, fromKey: Boolean = false, showUi: Boolean = false) {
         val am = context.getSystemService<AudioManager>() ?: return
         val flags = volumeFlags(context, fromKey, showUi)
         val before = runCatching { am.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrNull()
@@ -204,18 +201,6 @@ object SystemProbe {
         }
     }
 
-    fun toggleMute(context: Context) {
-        val am = context.getSystemService<AudioManager>() ?: return
-        if (Build.VERSION.SDK_INT >= 23) {
-            // See adjustVolume: no other way to mute there.
-            runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, volumeFlags(context, fromKey = false)) }
-        } else {
-            legacyMuted = !legacyMuted
-            @Suppress("DEPRECATION")
-            am.setStreamMute(AudioManager.STREAM_MUSIC, legacyMuted)
-        }
-    }
-
     fun homeStatus(context: Context): HomeStatus {
         val resolved = context.packageManager.resolveActivity(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
@@ -237,7 +222,13 @@ object SystemProbe {
 
     fun isKnownSettingsPackage(pkg: String): Boolean = pkg in SETTINGS_PACKAGES
 
-    private val SETTINGS_PACKAGES = setOf("com.android.settings", "com.android.tv.settings", "com.xiaomi.mitv.settings", "com.tcl.settings", "com.helios.setting", "com.haier.tv.menusetting", SKYWORTH_DIGITAL_SETTINGS, BAOFENG_SETTINGS, ChanghongSettings.PACKAGE)
+    private val SETTINGS_PACKAGES = setOf(
+        "com.android.settings", "com.android.tv.settings", "com.xiaomi.mitv.settings", "com.tcl.settings",
+        "com.tcl.mstar.settings", "com.helios.setting", "com.haier.tv.menusetting", "com.konka.tvsettings",
+        "com.konka.systemsetting", "com.stv.globalsetting", "com.stv.t2.globalsetting", "com.pptv.setting",
+        "cn.formovie.fengos.settings", "com.android.newsettings", SKYWORTH_DIGITAL_SETTINGS, BAOFENG_SETTINGS,
+        ChanghongSettings.PACKAGE,
+    )
 
     /**
      * Skyworth Digital's settings, the settings app of the boxes it builds: Tencent Aurora Box 7
@@ -894,10 +885,16 @@ object SystemProbe {
         if (runCatching { pm.resolveActivity(yunos, 0)?.activityInfo }.getOrNull()?.exported == true &&
             runCatching { context.startActivity(yunos) }.isSuccess
         ) return true
-        return false
+        // Guomei TV's Cultraview player answers this action (Aerial #1712). Keep its route after
+        // the existing source panels and use only the player that provides it.
+        val cultraview = Intent(CULTRAVIEW_SIGNAL_SOURCE).setPackage("com.cultraview.livetv")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val player = runCatching { pm.resolveActivity(cultraview, 0)?.activityInfo }.getOrNull()
+        return player?.exported == true && runCatching { context.startActivity(cultraview) }.isSuccess
     }
 
     private const val MSTAR_SOURCE_INFO = "com.mstar.tv.tvplayer.ui.intent.action.SOURCE_INFO"
+    private const val CULTRAVIEW_SIGNAL_SOURCE = "com.cultraview.common.signalsource"
     private val LETV_SOURCES = ComponentName("com.stv.signalsourcemanager", "com.stv.signalsourcemanager.MainActivity")
     private val MSTAR_SOURCE_LIST = ComponentName("com.mstar.tvsetting", "com.mstar.tvsetting.hotkey.InputSourceListViewActivity")
     private val FOXCONN_SOURCES = ComponentName("com.mstar.tvsetting", "com.foxconn.etvg.inputsource.FxcInputSourceActitvity")
@@ -938,6 +935,21 @@ object SystemProbe {
         context.packageManager.getApplicationInfo("com.tcl.sourcemananger", 0).let {
             it.enabled && (it.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
         }
+    }.getOrDefault(false)
+
+    /**
+     * TCL's Quick Panel on its Google TV sets (TCL G10 "Smart TV Pro", Android 12, STT2.230203.001):
+     * on the remote's input key the firmware (TclShortCutKeyManager.startTVInputService) starts
+     * com.tcl.suspension/.DismissService with action com.tcl.quickpanel.show.window and openInput=true,
+     * whatever is in front, so Aerial's Inputs page came up under it. Only while the Quick Panel is
+     * enabled: owners who disabled it get no firmware panel at all and keep Aerial's page.
+     */
+    fun tclQuickPanel(context: Context): Boolean = runCatching {
+        val info = context.packageManager.getServiceInfo(
+            ComponentName("com.tcl.suspension", "com.tcl.suspension.DismissService"),
+            0,
+        )
+        info.enabled && info.applicationInfo.enabled
     }.getOrDefault(false)
 
     /**
@@ -1075,6 +1087,7 @@ object SystemProbe {
                     ?: (if (tclInput) systemTvRoute(context, generic) else generic.takeIf { resolves(context, it) })
                     ?: droidLogicRoute(context, info)
                     ?: jmgoRoute(context, info, label)
+                    ?: haierRoute(context, info)
                     ?: tclPlayer?.let { tclRoute(it, kind, hw(info.id)) }
                     // If no accessible TV UI is known, constrain the last attempt to the actual
                     // input provider. Never fall back to a file manager's generic VIEW handler.
@@ -1174,6 +1187,30 @@ object SystemProbe {
                 (activity.permission == null || ContextCompat.checkSelfPermission(context, activity.permission) == PackageManager.PERMISSION_GRANTED)
         }
     }
+
+    /**
+     * Haier's own source switch, for its YunOS TVs where nothing answers the passthrough VIEW
+     * intent: RootActivity tunes the DroidLogic input whose HW number is the int "sourceid" when
+     * "isNewSource" is 1, which is how the TV's own source menu starts it. Haier_T966_4Gen (YunOS
+     * 4.1, Android 5.1, Amlogic): HDMI 1 and 2 opened from a third-party app, the reporter's agent
+     * with adb and logcat (issue #1677). The Huanglong 统帅 L65F8 guards the same activity with a
+     * signature permission, so it is only used where Aerial may start it.
+     */
+    private fun haierRoute(context: Context, info: TvInputInfo): Intent? {
+        if (info.type != TvInputInfo.TYPE_HDMI || !info.id.startsWith(DROIDLOGIC_INPUTS)) return null
+        val hw = hw(info.id) ?: return null
+        val intent = Intent().setComponent(ComponentName(HAIER_MENU, "$HAIER_MENU.RootActivity"))
+            .putExtra("isNewSource", 1)
+            .putExtra("sourceid", hw)
+        val activity = runCatching { context.packageManager.getActivityInfo(intent.component!!, 0) }.getOrNull() ?: return null
+        return intent.takeIf {
+            activity.exported && activity.enabled && activity.applicationInfo.enabled &&
+                (activity.permission == null || ContextCompat.checkSelfPermission(context, activity.permission) == PackageManager.PERMISSION_GRANTED)
+        }
+    }
+
+    private const val HAIER_MENU = "com.haier.tv.menusetting"
+    private const val DROIDLOGIC_INPUTS = "com.droidlogic.tvinput/"
 
     private const val JMGO_TV = "com.jmgo.tv"
     private val JMGO_PORT = Regex("""\.Hdmi(\d)InputService/""")

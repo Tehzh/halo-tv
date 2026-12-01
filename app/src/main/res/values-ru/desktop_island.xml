@@ -11,7 +11,7 @@
     <string name="island_access">Доступ к уведомлениям</string>
     <string name="island_access_on">Разрешён</string>
     <string name="island_access_off">Не разрешён</string>
-    <string name="island_access_hint">Разрешите HaloTV доступ к уведомлениям. Остров показывает воспроизведение только из выбранного приложения с поддержкой медиасессий.</string>
+    <string name="island_access_hint">Разрешите HaloTV доступ к уведомлениям. Остров показывает состояние воспроизведения из выбранных приложений с поддержкой медиасессий.</string>
     <string name="island_access_manual">В настройках телевизора найдите доступ к уведомлениям в разделе особого доступа. Если такого пункта нет, музыка останется скрытой.</string>
     <string name="island_transfers">Фото и видео с телефона</string>
     <string name="island_updates">Загрузка обновлений</string>
@@ -26,4 +26,7 @@
     <string name="island_position_center">Вверху по центру</string>
     <string name="island_position_right">Вверху справа</string>
     <string name="island_position_left">Внизу слева</string>
+    <string name="island_sources_selected">Выбрано приложений: %1$d</string>
+    <string name="island_sources_hint">Можно выбрать несколько приложений. Приоритет у играющей музыки.</string>
+    <string name="island_sources_done">Готово</string>
 </resources>

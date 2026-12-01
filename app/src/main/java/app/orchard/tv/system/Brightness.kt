@@ -3,6 +3,7 @@ package app.orchard.tv.system
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -39,6 +40,16 @@ import androidx.core.content.ContextCompat
  */
 object Brightness {
     private const val XIAOMI_BACKLIGHT = "picture_backlight"
+
+    /**
+     * Where Xiaomi's own picture panel keeps the level on newer firmware. Redmi G Pro 27U
+     * (MiTV-MFFU1, Android 14, OS3) keeps picture_backlight at 100 and follows only this one, 0–100
+     * (issue #1752: the owner's panel moved it and backLightForNormal, and mirroring Aerial's write
+     * into it moved the backlight). MiTV-MFTR0 has both keys at the same level and follows
+     * picture_backlight, which does not copy itself into this one. So where it exists it is read,
+     * and both are written, as Xiaomi's panel leaves them.
+     */
+    private const val XIAOMI_PANEL_BACKLIGHT = "xiaomi_picture_backlight"
 
     // MiTV-MFTP0 keeps picture_backlight without following it: DeviceProfile.ignoresPictureBacklight.
 
@@ -88,7 +99,10 @@ object Brightness {
      * set, seeded once per process from the panel itself when it has none.
      */
     private var mitvLevel: Int? = null
-    private var writeFailed = false
+    // A vendor picture service may be unavailable during boot. Reading becomes eligible again
+    // after a minute; the next write still requires a fresh action on the remote.
+    private const val WRITE_COOLDOWN_MS = 60_000L
+    @Volatile private var retryAfter = 0L
 
     private const val PREFS = "aerial"
     private const val KEY_MITV_LEVEL = "mitv_backlight"
@@ -105,7 +119,7 @@ object Brightness {
     fun level(context: Context): Float? = level(context, probeSkyworth = true)
 
     private fun level(context: Context, probeSkyworth: Boolean): Float? {
-        if (writeFailed) return null
+        if (SystemClock.elapsedRealtime() < retryAfter) return null
         // FengOS projectors: never read or write it (SystemProbe.hidesBrightness, issue #1668).
         if (SystemProbe.hidesBrightness(context)) return null
         // Hisense laser: the light source's own level, which screen_brightness does not touch.
@@ -125,6 +139,7 @@ object Brightness {
         return when {
             usesXiaomiBacklight(context) -> {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_SECURE_SETTINGS) != PackageManager.PERMISSION_GRANTED) return null
+                Settings.Global.getString(r, XIAOMI_PANEL_BACKLIGHT)?.toIntOrNull()?.let { return it.coerceIn(0, 100) / 100f }
                 Settings.Global.getInt(r, XIAOMI_BACKLIGHT, 50) / 100f
             }
             // The MiTV middleware is driven over its own binder and Aerial keeps the level in its own
@@ -211,7 +226,7 @@ object Brightness {
                 context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .edit().putInt(KEY_MITV_LEVEL, next).apply()
             }.isSuccess
-            if (!applied) { writeFailed = true; return null }
+            if (!applied) { retryAfter = SystemClock.elapsedRealtime() + WRITE_COOLDOWN_MS; return null }
             // Return what was asked for rather than reading it back: the MiTV middleware animates
             // the panel and its getter reports the transient level, which made the slider jump.
             return next / 100f
@@ -222,6 +237,7 @@ object Brightness {
             } else if (isTcl(context)) {
                 TclPicture.setBacklight(context, next)
             } else if (usesXiaomiBacklight(context)) {
+                if (Settings.Global.getString(r, XIAOMI_PANEL_BACKLIGHT) != null) Settings.Global.putInt(r, XIAOMI_PANEL_BACKLIGHT, next)
                 check(Settings.Global.putInt(r, XIAOMI_BACKLIGHT, next))
             } else {
                 // Reached only after the original native and picture-settings paths were ruled out.
@@ -240,7 +256,7 @@ object Brightness {
                 Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
                 check(Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS, (next * 255 / 100).coerceAtLeast(1)))
             }
-        }.onFailure { writeFailed = true }
+        }.onFailure { retryAfter = SystemClock.elapsedRealtime() + WRITE_COOLDOWN_MS }
         return level(context, probeSkyworth = false)
     }
 }

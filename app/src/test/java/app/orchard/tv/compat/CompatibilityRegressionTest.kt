@@ -44,12 +44,12 @@ class CompatibilityRegressionTest {
 
     @Before fun cleanVendorState() {
         ReflectionHelpers.setStaticField(MitvPanel::class.java, "verified", null)
-        ReflectionHelpers.setStaticField(Brightness::class.java, "writeFailed", false)
+        ReflectionHelpers.setStaticField(Brightness::class.java, "retryAfter", 0L)
         com.xgimi.gmpf.api.DisplayManager.getInstance().unavailable = true
     }
     @After fun restoreVendorState() {
         ReflectionHelpers.setStaticField(MitvPanel::class.java, "verified", null)
-        ReflectionHelpers.setStaticField(Brightness::class.java, "writeFailed", false)
+        ReflectionHelpers.setStaticField(Brightness::class.java, "retryAfter", 0L)
         com.xgimi.gmpf.api.DisplayManager.getInstance().unavailable = false
     }
 
@@ -125,8 +125,9 @@ class CompatibilityRegressionTest {
     }
 
     @Test fun temporaryWeatherFailureDoesNotEraseAReadingFromEarlierToday() {
+        val sinceMidnight = java.util.Calendar.getInstance().get(java.util.Calendar.MINUTE) * 60_000L
         context.getSharedPreferences("weather", Context.MODE_PRIVATE).edit()
-            .putLong("fetched_at", System.currentTimeMillis() - 4 * 60 * 60_000L)
+            .putLong("fetched_at", System.currentTimeMillis() - minOf(30 * 60_000L, sinceMidnight))
             .putString("kind", "Clear").putInt("celsius", 22).putString("place", "Test City").commit()
         Weather.init(context)
         assertEquals(22, Weather.now?.celsius)
@@ -135,7 +136,7 @@ class CompatibilityRegressionTest {
 
     @Test fun failedNativeBrightnessWriteFallsBackWithoutReportingASuccess() {
         ReflectionHelpers.setStaticField(MitvPanel::class.java, "verified", true)
-        ReflectionHelpers.setStaticField(Brightness::class.java, "writeFailed", false)
+        ReflectionHelpers.setStaticField(Brightness::class.java, "retryAfter", 0L)
         Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 100)
         // No TvService binder in this environment: a previously available service has gone away.
         val caller = object : ContextWrapper(context) {
@@ -149,6 +150,8 @@ class CompatibilityRegressionTest {
         }
         assertNull(Brightness.adjust(caller, 1))
         assertNull(Brightness.level(caller))
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(61))
+        assertNotNull(Brightness.level(caller))
         assertEquals(100, Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS))
     }
 

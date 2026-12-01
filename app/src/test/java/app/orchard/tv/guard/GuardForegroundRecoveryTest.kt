@@ -6,6 +6,7 @@ import android.app.KeyguardManager
 import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -109,6 +110,29 @@ class GuardForegroundRecoveryTest {
         assertHomeOpened()
         waitMs(5_000)
         assertNoHomeOpened()
+    }
+
+    @Test fun skyworthPhysicalHomeCanOpenTheFirmwareActivityWithoutAnyHomeFilter() {
+        val pkg = "com.skyworth.officehomepage"
+        val home = ComponentName(pkg, "$pkg.view.HomepageActivity")
+        val settings = ComponentName(pkg, "$pkg.view.SettingsActivity")
+        val packages = shadowOf(app.packageManager)
+        packages.addActivityIfNotPresent(settings)
+        val info = packages.addActivityIfNotPresent(home)
+        fun scan(): Set<String> {
+            ReflectionHelpers.callInstanceMethod<Unit>(service, "refreshStockHomes")
+            return ReflectionHelpers.getField<Map<String, Set<String>>>(service, "stockHomes")[pkg].orEmpty()
+        }
+        assertTrue("A regular app with this name is not a firmware home", scan().isEmpty())
+        info.applicationInfo.flags = info.applicationInfo.flags or ApplicationInfo.FLAG_SYSTEM
+        assertEquals(setOf(home.className), scan())
+        pressHome()
+        event(pkg to settings.className, System.currentTimeMillis() - 10)
+        waitMs(1_900)
+        assertNoHomeOpened()
+        event(pkg to home.className, System.currentTimeMillis() - 10)
+        waitMs(800)
+        assertHomeOpened()
     }
 
     @Test fun repeatedMissingHomeEventsRebindOnlyHaloAfterReturningToHome() {
@@ -242,6 +266,53 @@ class GuardForegroundRecoveryTest {
         assertNoHomeOpened()
     }
 
+    @Test fun periodicPollIgnoresAClosedStockActivityAndANewerPlayerWindow() {
+        val now = System.currentTimeMillis()
+        // Exercise the same activity-start route in Standard (a HOME candidate) and Guard.
+        // Some firms instead send a global HOME action and wait before starting an activity.
+        ReflectionHelpers.setField(service, "homeKeyReachesAerial", false)
+        ReflectionHelpers.setField(service, "patchwallBootCover", true)
+        ReflectionHelpers.setField(service, "boundAwakeAt", SystemClock.elapsedRealtime())
+        val poll = ReflectionHelpers.getField<Runnable>(service, "foregroundCheck")
+        event(stock, now - 6_000L)
+        event(stock, now - 4_000L, UsageFront.MOVE_TO_BACKGROUND)
+        poll.run()
+        waitMs(0)
+        assertEquals(Long.MIN_VALUE / 2, ReflectionHelpers.getField<Long>(service, "foregroundTakenAt"))
+        assertNoHomeOpened()
+
+        // Explicit wall-clock ordering, independent of advances to the Handler's uptime.
+        event(stock, now - 3_000L)
+        ReflectionHelpers.setField(service, "lastWindow", video)
+        ReflectionHelpers.setField(service, "lastActivityAtWall", now - 2_000L)
+        waitMs(1_000)
+        assertEquals(Long.MIN_VALUE / 2, ReflectionHelpers.getField<Long>(service, "foregroundTakenAt"))
+        assertNoHomeOpened()
+
+        event(stock, now - 1_000L)
+        waitMs(1_000)
+        assertEquals(now - 1_000L, ReflectionHelpers.getField<Long>(service, "foregroundTakenAt"))
+        assertHomeOpened()
+    }
+
+    @Test fun periodicPollDropsResultsFromBeforeStandbyAndLeavesHdmiAlone() {
+        ReflectionHelpers.setField(service, "patchwallBootCover", true)
+        ReflectionHelpers.setField(service, "boundAwakeAt", SystemClock.elapsedRealtime())
+        val poll = ReflectionHelpers.getField<Runnable>(service, "foregroundCheck")
+        ReflectionHelpers.setField(service, "homeKeyReachesAerial", false)
+        event(stock, System.currentTimeMillis() - 100L)
+        poll.run()
+        // SCREEN_OFF advances this generation even if the screen wakes before Binder returns.
+        ReflectionHelpers.setField(service, "screenGeneration", 1)
+        waitMs(0)
+        assertEquals(Long.MIN_VALUE / 2, ReflectionHelpers.getField<Long>(service, "foregroundTakenAt"))
+        assertNoHomeOpened()
+        event(player, System.currentTimeMillis())
+        waitMs(1_000)
+        assertEquals(Long.MIN_VALUE / 2, ReflectionHelpers.getField<Long>(service, "foregroundTakenAt"))
+        assertNoHomeOpened()
+    }
+
     @Test fun rebindPolicyRequiresCompatibleAndroidPostBootNewProcessAndNoUpdate() {
         fun eligible(sdk: Int = 29, elapsed: Long = 181_000L, age: Long = 20_000L, updating: Boolean = false) =
             GuardForegroundRecovery.recentProcessRebind(sdk, elapsed, 180_000L, age, updating)
@@ -273,10 +344,10 @@ class GuardForegroundRecoveryTest {
             Process.myUid(), app.packageName, if (allowed) AppOpsManager.MODE_ALLOWED else AppOpsManager.MODE_IGNORED)
     }
 
-    private fun event(activity: Pair<String, String>, at: Long) {
+    private fun event(activity: Pair<String, String>, at: Long, type: Int = UsageFront.MOVE_TO_FOREGROUND) {
         shadowOf(app.getSystemService(UsageStatsManager::class.java)).addEvent(EventBuilder.buildEvent()
             .setPackage(activity.first).setClass(activity.second).setTimeStamp(at)
-            .setEventType(UsageFront.MOVE_TO_FOREGROUND).build())
+            .setEventType(type).build())
     }
 
     private fun waitMs(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))

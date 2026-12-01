@@ -27,7 +27,7 @@ class HomeSetupTest {
         Ui.init(app); LiteSettings.init(app); Kids.init(app)
         return ControlCenter(app, {}, CcPage.Setup, open = { launches.add(it) }, locked = { approval = it },
             personalize = {}, wallpaper = {}, screensaver = {}, showSupport = {}, showNotice = {},
-            showAnnouncements = {}, colorChanged = {}, goTo = {}, bootLabel = null, clearBoot = {}, noInputs = {})
+            colorChanged = {}, goTo = {}, bootLabel = null, clearBoot = {}, shortcut = {}, noInputs = {})
     }
     private fun rows(view: View): List<MenuRow> = when (view) {
         is MenuRow -> listOf(view)

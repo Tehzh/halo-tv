@@ -16,6 +16,32 @@ class KidsTimeTest {
     private val saturday = at("2026-11-07T16:00")
 
     @Test
+    fun timedRestEndsOnScheduleWithoutAQuizAndPreservesTodayUsage() {
+        val rules = RestrictedRules(breakEvery = 20, breakMinutes = 7, breakRequiresQuiz = false)
+        val initial = KidsUsage(usedMs = 19 * min, continuousMs = 19 * min)
+        assertEquals(min, KidsTime.untilLockMs(rules, initial, monday, zone))
+        val rest = KidsTime.advance(rules, initial, min, 0L, monday)
+        assertEquals(20 * min, rest.usedMs)
+        assertEquals(KidsLock.Break(monday + 7 * min), KidsTime.lock(rules, rest, monday, zone))
+        assertEquals(rest.breakUntil, KidsTime.advance(rules, rest, 0L, min, monday + min).breakUntil)
+        assertNull(KidsTime.lock(rules, rest, monday + 7 * min, zone))
+        val next = KidsTime.advance(rules, rest, min, 0L, monday + 8 * min)
+        assertEquals(21 * min, next.usedMs)
+        assertEquals(min, next.continuousMs)
+        assertEquals(0L, next.breakUntil)
+    }
+
+    @Test
+    fun aZeroRestIntervalDisablesSessionRestButKeepsTheDailyLimit() {
+        val rules = RestrictedRules(weekdayMinutes = 40, breakEvery = 20, breakMinutes = 0, breakRequiresQuiz = false)
+        val initial = KidsUsage(usedMs = 19 * min, continuousMs = 19 * min)
+        assertEquals(21 * min, KidsTime.untilLockMs(rules, initial, monday, zone))
+        val watched = KidsTime.advance(rules, initial, min, 0L, monday)
+        assertNull(KidsTime.lock(rules, watched, monday, zone))
+        assertEquals(20 * min, KidsTime.untilLockMs(rules, watched, monday, zone))
+    }
+
+    @Test
     fun noRulesNeverLock() {
         assertNull(KidsTime.lock(RestrictedRules(), KidsUsage(usedMs = 600 * min), monday, zone))
         assertNull(KidsTime.untilLockMs(RestrictedRules(), KidsUsage(usedMs = 600 * min), monday, zone))
@@ -87,6 +113,37 @@ class KidsTimeTest {
         val b = KidsTime.advance(RestrictedRules(breakEvery = 30), KidsUsage(continuousMs = 40 * min, allowUntil = monday + min), min, 0, monday)
         assertEquals(0L, b.breakUntil)
     }
+    @Test fun parentAllowanceStillShowsTheNextQuizOrDailyLimit() {
+        val rules = RestrictedRules(weekdayMinutes = 60, breakEvery = 10)
+        val used = KidsUsage(usedMs = 59 * min, allowUntil = monday + min / 2)
+        assertEquals(min, KidsTime.untilLockMs(rules, used, monday, zone))
+        val nearBreak = KidsUsage(continuousMs = 9 * min, allowUntil = monday + min / 2)
+        assertEquals(min, KidsTime.untilLockMs(rules, nearBreak, monday, zone))
+        assertEquals(2 * min, KidsTime.untilLockMs(rules, nearBreak.copy(allowUntil = monday + 2 * min), monday, zone))
+        assertNull(KidsTime.untilLockMs(RestrictedRules(), used, monday, zone))
+    }
+
+    @Test fun allowanceAcrossMidnightUsesOnlyTheNewDaysViewing() {
+        val friday = at("2026-11-06T23:58")
+        val rules = RestrictedRules(weekdayMinutes = 5, weekendMinutes = 15)
+        val used = KidsUsage(usedMs = 30 * min, allowUntil = friday + 5 * min)
+        assertEquals(17 * min, KidsTime.untilLockMs(rules, used, friday, zone))
+    }
+
+    @Test fun dailyAndQuizDeadlinesThatReachMidnightUseFreshCounters() {
+        val friday = at("2026-11-06T23:58")
+        val rules = RestrictedRules(weekdayMinutes = 60)
+        for (allowUntil in listOf(0L, friday + min / 2)) {
+            val usage = KidsUsage(usedMs = 57 * min, allowUntil = allowUntil)
+            assertNull(KidsTime.untilLockMs(rules, usage, friday, zone))
+            assertNull(KidsTime.untilLockMs(rules, usage.copy(usedMs = 58 * min), friday, zone))
+            assertEquals(min, KidsTime.untilLockMs(rules, usage.copy(usedMs = 59 * min), friday, zone))
+            assertEquals(4 * min, KidsTime.untilLockMs(rules.copy(weekendMinutes = 2), usage, friday, zone))
+            assertEquals(12 * min, KidsTime.untilLockMs(rules.copy(breakEvery = 10),
+                usage.copy(continuousMs = 8 * min), friday, zone))
+        }
+    }
+
     @Test
     fun quizWaitHasNoCountdown() {
         // The parent allowance screen must never display Long.MAX_VALUE as minutes.
@@ -96,4 +153,18 @@ class KidsTimeTest {
         assertEquals(0L, KidsLock.Break(monday - 1_000).remainingSeconds(monday))
     }
 
+    @Test fun longIdleResetsOnlyRegularViewingAndCannotReplenishEarnedMinutes() {
+        val rules = RestrictedRules(breakEvery = 10, breakMinutes = 2, breakRequiresQuiz = true)
+        val regular = KidsUsage(usedMs = 9 * min, continuousMs = 9 * min)
+        val rested = KidsTime.advance(rules, regular, 0, 2 * min, monday, quiz = true)
+        assertEquals(0L, rested.continuousMs)
+        assertEquals(regular.usedMs, rested.usedMs)
+        val oldRules = rules.copy(breakMinutes = 0)
+        assertEquals(0L, KidsTime.advance(oldRules, regular, 0, KidsTime.BREAK_MINUTES * min, monday, quiz = true).continuousMs)
+        val awarded = regular.copy(earnedSession = true, quizRenewalsUsed = 1)
+        assertEquals(awarded, KidsTime.advance(rules, awarded, 0, 60 * min, monday, quiz = true))
+        val locked = KidsTime.advance(rules, awarded, min, 0, monday, quiz = true)
+        assertEquals(Long.MAX_VALUE, locked.breakUntil)
+        assertEquals(1, locked.quizRenewalsUsed)
+    }
 }

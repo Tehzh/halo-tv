@@ -7,6 +7,14 @@ class KidsDeliveryTest {
     private val missing = KidsDelivery.Access(0, false, false)
     private val guard = KidsDelivery.Access(1, false, true)
 
+    @Test fun onlyANewTimedRestCrossedInForegroundCanInterruptPlayback() {
+        assertTrue(isNewTimedRest(90_000L, 0L, true, 1_000L))
+        assertFalse(isNewTimedRest(90_000L, 90_000L, true, 1_000L))
+        assertFalse(isNewTimedRest(90_000L, 0L, false, 1_000L))
+        assertFalse(isNewTimedRest(90_000L, 0L, true, 0L))
+        assertFalse(isNewTimedRest(Long.MAX_VALUE, 0L, true, 1_000L))
+    }
+
     @Test fun blockedRouteRemindsOnceAndHomeKeepsTheLock() {
         val route = KidsDelivery()
         var notices = 0
@@ -57,5 +65,88 @@ class KidsDeliveryTest {
         assertEquals(2_000L, watchedSinceLastTick(true, 2_000L, 20_000L))
         assertEquals(0L, watchedSinceLastTick(false, 2_000L, 20_000L))
         assertEquals(0L, watchedSinceLastTick(true, 90_000L, 20_000L))
+    }
+
+    @Test fun pausesTheCapturedPlayerBeforeShowingQuizOnlyOnceAcrossBothRoutes() {
+        val route = KidsDelivery()
+        val order = mutableListOf<String>()
+        var ownsQuiz: (() -> Boolean)? = null
+        route.clear("due", KidsDelivery.QuizTarget("player", 0L, 0L))
+        fun attempt(at: Long, access: KidsDelivery.Access, layer: String) = route.attempt(
+            at, access, quiz = true, visible = false,
+            overlay = { order += "window"; layer },
+            launch = { order += "home"; "activity_requested" },
+            remind = { "notification_posted" },
+            pause = { target, sameQuiz -> order += "pause:${target.pkg}"; ownsQuiz = sameQuiz },
+        )
+        attempt(0L, guard, "pending:accessibility")
+        attempt(1_000L, guard, "attach_timeout")
+        attempt(2_000L, guard.copy(binding = 2), "attached:accessibility")
+        assertEquals(listOf("pause:player", "window", "window", "home", "window"), order)
+        assertTrue(ownsQuiz!!.invoke())
+        route.home()
+        assertFalse(ownsQuiz!!.invoke())
+    }
+
+    @Test fun activityOnlyCanPauseWhileNotificationsAndSubsequentLocksCannotUseAnOldPlayer() {
+        val route = KidsDelivery()
+        val owners = mutableListOf<() -> Boolean>()
+        route.clear("due", KidsDelivery.QuizTarget("player", 0L, 0L))
+        fun attempt(at: Long, access: KidsDelivery.Access) = route.attempt(
+            at, access, quiz = true, visible = false, overlay = { "unavailable" },
+            launch = { "activity_requested" }, remind = { "notification_posted" },
+            pause = { _, sameQuiz -> owners += sameQuiz },
+        )
+        attempt(0L, missing)
+        assertTrue(owners.isEmpty())
+        attempt(100L, missing.copy(launch = true))
+        assertTrue(owners.single().invoke())
+        route.suspended()
+        assertFalse(owners.single().invoke())
+        attempt(3_000L, guard)
+        assertEquals(1, owners.size)
+        route.clear("next lock", KidsDelivery.QuizTarget("player", 0L, 0L))
+        attempt(4_000L, guard)
+        assertFalse(owners.first().invoke())
+        assertTrue(owners.last().invoke())
+        route.clear("not_due")
+        assertFalse(owners.last().invoke())
+    }
+
+    @Test fun attachedWindowDoesNotHideOnePendingMediaCheckOrRestartIt() {
+        val route = KidsDelivery()
+        val target = KidsDelivery.QuizTarget(null, 1234L, 56L)
+        route.clear("due", target)
+        var requests = 0
+        var valid: (() -> Boolean)? = null
+        repeat(3) {
+            route.attempt(60L + it, guard, true, true, { error("already visible") },
+                { error("must not launch") }, { error("must not remind") },
+                pause = { observed, owns ->
+                    assertSame(target, observed)
+                    requests++
+                    valid = owns
+                })
+        }
+        assertEquals(1, requests)
+        assertTrue(valid!!.invoke())
+        route.suspended()
+        assertFalse(valid!!.invoke())
+    }
+
+    @Test fun aClosedPlayerOrConflictingAppSwitchNeverTargetsBackgroundPlayback() {
+        val video = UsageFront.Front("video", "Player", 100, false)
+        val settings = video.copy(pkg = "system.settings")
+        val home = video.copy(pkg = "system.home")
+        assertEquals("video", quizPlayerPackage(video, video))
+        assertEquals("video", quizPlayerPackage(null, video))
+        assertEquals("video", quizPlayerPackage(video, null))
+        assertNull(quizPlayerPackage(null, null))
+        assertNull(quizPlayerPackage(video, video.copy(closed = true)))
+        assertNull(quizPlayerPackage(video, settings))
+        assertNull(quizPlayerPackage(home, video))
+        assertEquals("video", quizPlayerPackage(home.copy(at = 50), video))
+        assertEquals("system.settings", quizPlayerPackage(settings.copy(at = 150), video))
+        assertEquals("system.settings", quizPlayerPackage(video, settings.copy(at = 150)))
     }
 }

@@ -73,7 +73,7 @@ esac
             if no_unzip:
                 for name in ('bash', 'dirname', 'tr', 'sed', 'head', 'cp'):
                     (bindir / name).symlink_to(shutil.which(name))
-            env = dict(os.environ, PATH=str(bindir) if no_unzip else str(bindir)+os.pathsep+os.environ['PATH'],
+            env = dict(os.environ, HALO_USE_UPSTREAM_AERIAL='1', PATH=str(bindir) if no_unzip else str(bindir)+os.pathsep+os.environ['PATH'],
                        TV='example.invalid', TMPDIR=str(root), BUILD='0', APK_FILE='',
                        STAY_CONNECTED='1', ANDROID_HOME=str(root), SDK='19' if flavor == 'lite' else '30',
                        FIRST=first, SECOND=second, FIXTURES=str(root),

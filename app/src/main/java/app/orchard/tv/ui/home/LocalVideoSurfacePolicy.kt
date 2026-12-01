@@ -9,6 +9,8 @@ import androidx.media3.common.C
 import androidx.media3.common.DataReader
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Tracks
+import androidx.media3.container.NalUnitUtil
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.extractor.DefaultExtractorInput
@@ -24,20 +26,100 @@ import app.orchard.tv.system.DeviceProfile
 import app.orchard.tv.wallpaper.ScreensaverVideo
 import java.io.File
 
-/** Compatibility path for issue #29, not a global SurfaceView replacement. */
+/** Local video output workarounds for HaloTV issues #29 and #58. */
 internal object LocalVideoSurfacePolicy {
-    fun candidate(context: Context): Boolean = DeviceProfile.current(context).localVideoTexture &&
-        (DeviceProfile.origin(context) == DeviceProfile.Origin.ThisTv ||
-            Build.VERSION.SDK_INT == 30 && Build.HARDWARE == "amlogic")
+    enum class Output { Probe, AwaitTracks, Surface, Texture }
 
-    /** Confirmed non-DRM, 8-bit AVC only; HDR, 4K and unknown tracks keep SurfaceView. */
-    internal fun safeSdr(format: Format): Boolean {
-        val profile = Regex("avc[13]\\.([0-9a-fA-F]{2})").find(format.codecs.orEmpty())
-            ?.groupValues?.get(1)?.toIntOrNull(16)
-        val transfer = format.colorInfo?.colorTransfer
-        return format.sampleMimeType == MimeTypes.VIDEO_H264 && profile in setOf(66, 77, 88, 100) &&
-            format.width in 1..1920 && format.height in 1..1088 && format.rotationDegrees == 0 && format.drmInitData == null &&
-            (transfer == null || transfer == Format.NO_VALUE || transfer == C.COLOR_TRANSFER_SDR || transfer == C.COLOR_TRANSFER_LINEAR)
+    /** Only a single local film on the reported MStar can be reclassified by its actual track. */
+    fun outputFor(files: List<ScreensaverVideo>, mstar: Boolean): Output = when {
+        choose(files, mstar) -> Output.Texture
+        mstar && files.size == 1 -> Output.AwaitTracks
+        else -> Output.Surface
+    }
+
+    /** Empty and audio-only notifications can arrive before the video group is selected. */
+    fun selectedOutput(tracks: Tracks): Output {
+        var selected = false
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO) continue
+            for (i in 0 until group.length) {
+                if (!group.isTrackSelected(i)) continue
+                selected = true
+                if (!safeSdr(group.getTrackFormat(i), mstar = true)) return Output.Surface
+            }
+        }
+        return if (selected) Output.Texture else Output.AwaitTracks
+    }
+
+    fun candidate(context: Context): Boolean {
+        val profile = DeviceProfile.current(context)
+        if (DeviceProfile.origin(context) == DeviceProfile.Origin.ThisTv) return profile.localVideoTexture
+        // This TCL returns through its stock Home; its SurfaceView can briefly show an old buffer.
+        // The file-format probe below still keeps HDR, rotated and unsupported films on native output.
+        return Build.VERSION.SDK_INT == 30 && (Build.HARDWARE == "amlogic" && profile.localVideoTexture ||
+            Build.MODEL.equals("tcl_mt5879_cn", ignoreCase = true) && Build.HARDWARE == "mt9952")
+    }
+
+    /** #58: the separate hardware plane showed the boot frame even after onRenderedFirstFrame. */
+    internal fun affectedMstar(sdk: Int, identity: String): Boolean =
+        sdk == 23 && identity.contains("baofeng", ignoreCase = true) && identity.contains("6a838", ignoreCase = true)
+
+    fun affectedMstar(context: Context): Boolean = affectedMstar(Build.VERSION.SDK_INT,
+        listOf(Build.MANUFACTURER, Build.BRAND, Build.MODEL, Build.DEVICE, Build.BOARD, Build.PRODUCT).joinToString(" ")) &&
+        (DeviceProfile.origin(context) != DeviceProfile.Origin.ThisTv || DeviceProfile.current(context).localVideoTexture)
+
+    /** Clear SDR AVC up to HD by default. The reported MStar also accepts UHD AVC and HD HEVC Main. */
+    internal fun safeSdr(format: Format, mstar: Boolean = false): Boolean {
+        val codec = format.codecs.orEmpty()
+        val profile = if (codec.isBlank() && mstar) initializationProfile(format) else when (format.sampleMimeType) {
+            MimeTypes.VIDEO_H264 -> AVC_PROFILE.find(codec)?.groupValues?.get(1)?.toIntOrNull(16)
+            MimeTypes.VIDEO_H265 -> HEVC_PROFILE.matchEntire(codec)?.groupValues?.get(1)?.toIntOrNull()
+            else -> null
+        }
+        val color = format.colorInfo
+        val transfer = color?.colorTransfer
+        val avc = format.sampleMimeType == MimeTypes.VIDEO_H264 && profile in setOf(66, 77, 88, 100)
+        val hevcMain = mstar && format.sampleMimeType == MimeTypes.VIDEO_H265 && profile == 1
+        val withinSize = format.width in 1..1920 && format.height in 1..1088 ||
+            mstar && avc && format.width in 1..3840 && format.height in 1..2160
+        return (avc || hevcMain) && withinSize && format.rotationDegrees == 0 && format.drmInitData == null &&
+            (color == null || color.lumaBitdepth <= 8 && color.chromaBitdepth <= 8 &&
+                color.hdrStaticInfo == null && color.colorSpace != C.COLOR_SPACE_BT2020) &&
+            sdrTransfer(transfer)
+    }
+
+    private val AVC_PROFILE = Regex("""^avc[13]\.([0-9a-f]{2})""", RegexOption.IGNORE_CASE)
+    private val HEVC_PROFILE = Regex("""(?:hvc1|hev1)\.(\d+)\..+""", RegexOption.IGNORE_CASE)
+    private fun sdrTransfer(value: Int?) = value == null || value == Format.NO_VALUE ||
+        value == C.COLOR_TRANSFER_SDR || value == C.COLOR_TRANSFER_LINEAR
+
+    /** Some extractors supply the decoder configuration without a codecs string. Only accept
+     * an actual 8-bit SPS. Malformed, unrecognized or wide-gamut metadata retains native output. */
+    private fun initializationProfile(format: Format): Int? {
+        val hevc = format.sampleMimeType == MimeTypes.VIDEO_H265
+        if (!hevc && format.sampleMimeType != MimeTypes.VIDEO_H264) return null
+        for (data in format.initializationData.take(4)) {
+            if (data.size > 64 * 1024) continue
+            val prefixes = BooleanArray(3)
+            var start = NalUnitUtil.findNalUnit(data, 0, data.size, prefixes)
+            while (start + 4 < data.size) {
+                val header = start + 3
+                val end = NalUnitUtil.findNalUnit(data, header + 1, data.size, prefixes)
+                val isSps = if (hevc) NalUnitUtil.getH265NalUnitType(data, start) == NalUnitUtil.H265_NAL_UNIT_TYPE_SPS
+                    else NalUnitUtil.getNalUnitType(data, start) == NalUnitUtil.H264_NAL_UNIT_TYPE_SPS
+                if (isSps) return runCatching {
+                    if (hevc) NalUnitUtil.parseH265SpsNalUnit(data, header, end, null).run {
+                        profileTierLevel?.generalProfileIdc?.takeIf { bitDepthLumaMinus8 == 0 && bitDepthChromaMinus8 == 0 &&
+                            colorSpace != C.COLOR_SPACE_BT2020 && sdrTransfer(colorTransfer) }
+                    } else NalUnitUtil.parseSpsNalUnit(data, header, end).run {
+                        profileIdc.takeIf { bitDepthLumaMinus8 == 0 && bitDepthChromaMinus8 == 0 &&
+                            colorSpace != C.COLOR_SPACE_BT2020 && sdrTransfer(colorTransfer) }
+                    }
+                }.getOrNull()
+                start = end
+            }
+        }
+        return null
     }
 
     private val cache = object : LinkedHashMap<String, Boolean>(64, .75f, true) {
@@ -45,15 +127,17 @@ internal object LocalVideoSurfacePolicy {
     }
 
     /** Off main. Read metadata with Media3 only: no retriever or extra video decoder. */
-    fun choose(files: List<ScreensaverVideo>): Boolean {
+    fun choose(files: List<ScreensaverVideo>, mstar: Boolean = false): Boolean {
         if (files.isEmpty()) return false
         val until = System.nanoTime() + 1_500_000_000L
         return files.all { film ->
             if (Thread.currentThread().isInterrupted || System.nanoTime() >= until) return false
             val f = film.file
-            val key = "${f.absolutePath}:${f.length()}:${f.lastModified()}"
+            val key = "$mstar:${f.absolutePath}:${f.length()}:${f.lastModified()}"
             synchronized(cache) { cache[key] } ?: run {
-                val safe = runCatching { probe(f)?.let(::safeSdr) == true }.getOrDefault(false)
+                // A slow cold-start read is inconclusive, not a persistent decision about this file.
+                val format = runCatching { probe(f) }.getOrNull() ?: return false
+                val safe = safeSdr(format, mstar)
                 synchronized(cache) { cache[key] = safe }
                 safe
             }
@@ -63,17 +147,18 @@ internal object LocalVideoSurfacePolicy {
     /** Bounded MP4 metadata reads, including moov-at-end files. */
     private fun probe(file: File): Format? {
         var format: Format? = null
-        var taken = false
+        var videoTracks = 0
         var bytes = 0
         val until = System.nanoTime() + 300_000_000L
         val extractor = Mp4Extractor(SubtitleParser.Factory.UNSUPPORTED, 0)
         extractor.init(object : ExtractorOutput {
-            override fun track(id: Int, type: Int): TrackOutput = if (type == C.TRACK_TYPE_VIDEO && !taken) {
-                taken = true
-                object : TrackOutput by DiscardingTrackOutput() {
+            override fun track(id: Int, type: Int): TrackOutput {
+                if (type != C.TRACK_TYPE_VIDEO) return DiscardingTrackOutput()
+                videoTracks++
+                return object : TrackOutput by DiscardingTrackOutput() {
                     override fun format(f: Format) { format = f }
                 }
-            } else DiscardingTrackOutput()
+            }
             override fun endTracks() = Unit
             override fun seekMap(seekMap: SeekMap) = Unit
         })
@@ -92,10 +177,10 @@ internal object LocalVideoSurfacePolicy {
                     while (format == null) {
                         check(!Thread.currentThread().isInterrupted && System.nanoTime() < until)
                         val result = extractor.read(input, seek)
-                        if (result == Extractor.RESULT_END_OF_INPUT) return format
+                        if (result == Extractor.RESULT_END_OF_INPUT) return format.takeIf { videoTracks == 1 }
                         if (result == Extractor.RESULT_SEEK) { position = seek.position; break }
                     }
-                    if (format != null) return format
+                    if (format != null) return format.takeIf { videoTracks == 1 }
                 } finally { source.close() }
             }
             return null

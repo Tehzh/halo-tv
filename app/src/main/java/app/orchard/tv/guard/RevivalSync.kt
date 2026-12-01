@@ -62,6 +62,13 @@ class RevivalSyncService : Service() {
     override fun onBind(intent: Intent): IBinder = adapter.syncAdapterBinder
 
     private class Adapter(context: Context) : AbstractThreadedSyncAdapter(context, false) {
+        private val handler = Handler(Looper.getMainLooper())
+        private val pending = java.util.concurrent.atomic.AtomicBoolean()
+        private val rebind = Runnable {
+            pending.set(false)
+            GuardSetup.rebindIfStalled(context)
+        }
+
         override fun onPerformSync(account: Account, extras: Bundle, authority: String, provider: ContentProviderClient, result: SyncResult) {
             // Credential storage is still locked; the guard and the boot receiver catch up on unlock.
             if (!GuardSetup.isUserUnlocked(context)) return
@@ -85,7 +92,7 @@ class RevivalSyncService : Service() {
                 lastStalledRebindAt = now
                 Log.i(RevivalSync.TAG, "sync framework: Home Guard enabled but not bound")
             }
-            Handler(Looper.getMainLooper()).postDelayed({ GuardSetup.rebindIfStalled(context) }, 5_000)
+            if (pending.compareAndSet(false, true)) handler.postDelayed(rebind, 5_000)
         }
     }
 

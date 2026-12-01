@@ -29,8 +29,24 @@ class MstarInputNavigationTest {
         val network = activity(pkg, "$pkg.NetworkSettingsActivity")
         assertTrue(SystemIntents.openSettings(context))
         assertEquals(settings, starts.last().component)
-        assertTrue(SystemIntents.openNetwork(context))
+        assertTrue(SystemIntents.openNetworkPage(context))
         assertEquals(network, starts.last().component)
+    }
+
+    @Test fun powerPermissionsWaitForParentalApproval() {
+        Ui.init(app); LiteSettings.init(app); Kids.init(app)
+        Kids.leave()
+        var authorized: (() -> Unit)? = null
+        val opened = mutableListOf<Intent>()
+        val center = ControlCenter(context, {}, CcPage.Power,
+            open = { opened.add(it) }, locked = { authorized = it }, personalize = {}, wallpaper = {}, screensaver = {},
+            showSupport = {}, showNotice = {}, colorChanged = {}, goTo = {},
+            bootLabel = null, clearBoot = {}, shortcut = {}, noInputs = {})
+        rows(center).single { it.text == context.getString(R.string.lite_power_enable) }.click()
+        assertTrue(opened.isEmpty())
+        assertNotNull(authorized)
+        authorized!!.invoke()
+        assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS, opened.single().action)
     }
 
     @Test fun privateTclNetworkPageIsNotOfferedAsAUsableRoute() {
@@ -150,8 +166,8 @@ class MstarInputNavigationTest {
         var authorized: (() -> Unit)? = null
         val center = ControlCenter(context, { closed = true }, CcPage.Inputs,
             open = {}, locked = { authorized = it }, personalize = {}, wallpaper = {}, screensaver = {},
-            showSupport = {}, showNotice = {}, showAnnouncements = {}, colorChanged = {}, goTo = {},
-            bootLabel = null, clearBoot = {}, noInputs = { unavailable = true })
+            showSupport = {}, showNotice = {}, colorChanged = {}, goTo = {},
+            bootLabel = null, clearBoot = {}, shortcut = {}, noInputs = { unavailable = true })
         val native = rows(center).single { it.text == context.getString(R.string.lite_inputs_native) }
         native.click()
         assertTrue(unavailable)
@@ -171,8 +187,8 @@ class MstarInputNavigationTest {
         var closed = false
         val center = ControlCenter(context, { closed = true }, CcPage.Inputs,
             open = {}, locked = { it() }, personalize = {}, wallpaper = {}, screensaver = {},
-            showSupport = {}, showNotice = {}, showAnnouncements = {}, colorChanged = {}, goTo = {},
-            bootLabel = null, clearBoot = {}, noInputs = { fail("Picker exists") })
+            showSupport = {}, showNotice = {}, colorChanged = {}, goTo = {},
+            bootLabel = null, clearBoot = {}, shortcut = {}, noInputs = { fail("Picker exists") })
         rows(center).single { it.text == context.getString(R.string.lite_inputs_native) }.click()
         assertEquals(good, starts.single().component)
         assertTrue(closed)

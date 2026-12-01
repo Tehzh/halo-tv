@@ -1,5 +1,7 @@
 package app.orchard.tv.ui.home
 
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 
 import android.app.ActivityManager
@@ -30,8 +32,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.focusGroup
+import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +43,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -50,6 +54,15 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.translate
+import app.orchard.tv.system.DiagLog
+import kotlin.math.abs
+import kotlin.math.ceil
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import app.orchard.tv.ui.components.smoothBorder
@@ -58,7 +71,6 @@ import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.produceState
@@ -116,6 +128,9 @@ import app.orchard.tv.R
 import app.orchard.tv.island.IslandClockBounds
 import app.orchard.tv.island.IslandClockPart
 import app.orchard.tv.settings.AerialSettings
+import app.orchard.tv.settings.DockSize
+import app.orchard.tv.settings.Restricted
+import app.orchard.tv.settings.DesktopShortcut
 import app.orchard.tv.settings.ClockHours
 import app.orchard.tv.wallpaper.Images
 import app.orchard.tv.system.NetKind
@@ -134,6 +149,7 @@ import app.orchard.tv.ui.theme.Motion
 import app.orchard.tv.ui.theme.OutfitLight
 import app.orchard.tv.ui.theme.OutfitMedium
 import app.orchard.tv.ui.theme.OutfitRegular
+import app.orchard.tv.wallpaper.DesktopText
 import app.orchard.tv.wallpaper.Wallpapers
 
 import app.orchard.tv.ui.theme.Palette
@@ -231,8 +247,10 @@ fun dateText(now: LocalDateTime): String {
     }
     // Android's SimpleDateFormat (ICU), not java.time: through desugaring, java.time gave the month
     // its stand-alone form, "23 октябрь" in Russian where a date needs "23 октября".
-    val millis = now.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-    return SimpleDateFormat(pattern, locale).format(Date(millis))
+    val zone = ZoneId.systemDefault()
+    return remember(now.toLocalDate(), pattern, locale, zone) {
+        SimpleDateFormat(pattern, locale).format(Date(now.atZone(zone).toInstant().toEpochMilli()))
+    }
 }
 
 /**
@@ -320,7 +338,7 @@ fun HomeBackground(
             if (a > 0.01f) drawDrawingIn(saverImage, saverPush(), a)
         }
         Box(Modifier.fillMaxSize().diagLayer("plate")) {
-            val movingWallpaper = Wallpapers.moves()
+            val movingWallpaper = wallpaper != Wallpapers.AUTO && Wallpapers.moves()
             if (movingWallpaper && AerialSettings.plateStyle == 1) {
                 VideoLiquidDock(plate, scroll, collapse, lift, toSaver, wallpaper, onVideoDockTint) {
                     if (AerialSettings.lite) null else {
@@ -339,10 +357,11 @@ fun HomeBackground(
                 // (LiveWallpaper.goOnFromPicture; owner, TCL MT5879, issue #1238).
                 // Its glass follows the film where frames of it are decoded in the app while it moves
                 // ([filmGlass], every 15 s), so it is not the colours of a shot long gone.
-                val still = Wallpapers.filmGlassless && Wallpapers.moves() && (frosted ?: backdrop) != null
-                val film = filmGlass.takeUnless { Wallpapers.filmGlassless }
+                val filmGlassless = movingWallpaper && Wallpapers.filmGlassless
+                val still = filmGlassless && (frosted ?: backdrop) != null
+                val film = filmGlass.takeUnless { filmGlassless }
                 Plate(if (still) filmGlass ?: frosted ?: backdrop else frosted ?: backdrop, film, film != null,
-                    Wallpapers.filmGlassless, plate, scroll, collapse, cover, filmStopped, toSaver, lift, still)
+                    filmGlassless, plate, scroll, collapse, cover, filmStopped, toSaver, lift, still)
             }
         }
     }
@@ -386,10 +405,11 @@ private fun Pictures(
         easing = Motion.EaseOut,
         modifier = Modifier.fillMaxSize(),
         label = "ambient",
+        variableDuration = true,
     ) { bmp ->
         // In "Follow App" mode there is no frosted copy: the app's light is small and soft
         // already, so it makes the glass itself, changing with it.
-        val own = remember(bmp, frosted == null) { bmp?.takeIf { frosted == null }?.let(::plateTinted) }
+        val tintInPlace = frosted == null
         Canvas(Modifier.fillMaxSize()) {
             val film = cover()
             // On the top row, the film alone through the window: nothing of Compose's full-screen.
@@ -404,9 +424,16 @@ private fun Pictures(
             val g = gridGlass()
             // Keep the picture behind the grid if its frosted frame has not arrived yet.
             // Otherwise some devices briefly expose the black window while scrolling.
-            val glassReady = own != null || held.first != null || filmGlass != null
+            // Follow App art is opaque. The tint matrix is 0.62 * channel + 8;
+            // blending RGB(21,21,21) at 38% yields the same tint with one texture sample.
+            if (wallpaper == Wallpapers.AUTO && tintInPlace && film == 0f) {
+                drawImage(bmp, dstSize = full, filterQuality = FilterQuality.Low)
+                if (g > 0.01f) drawRect(Color(0xFF151515), alpha = 0.38f * g)
+                return@Canvas
+            }
+            val glassReady = tintInPlace || held.first != null || filmGlass != null
             if ((g < 0.99f || !glassReady) && film < 0.99f) drawImage(bmp, dstSize = full, filterQuality = FilterQuality.Low, alpha = 1f - film)
-            if (own != null && g > 0.01f) drawImage(own, dstSize = full, filterQuality = FilterQuality.Low, alpha = g)
+            if (tintInPlace && g > 0.01f) drawImage(bmp, dstSize = full, filterQuality = FilterQuality.Low, alpha = g, colorFilter = GridPlateFilter)
         }
     }
     // The glass of the chosen wallpaper: a new wallpaper fades in, a new glass of the same one is
@@ -438,7 +465,7 @@ private fun VideoLiquidDock(
     toSaver: () -> Float, wallpaper: String?, onTint: ((State<Color>?) -> Unit)?, sample: () -> ImageBitmap?,
 ) {
     if (plate == null) return
-    val corner = if (AerialSettings.compactDockCorners) 28.dp else PlateCorner
+    val corner = (if (AerialSettings.compactDockCorners) 28.dp else PlateCorner) * DockSize.scale(AerialSettings.homeDockSize)
     val sampleNow by rememberUpdatedState(sample)
     val lightweight = AerialSettings.lite || LocalReducedMotion.current
     var targetTint by remember(wallpaper, lightweight) { mutableStateOf(NEUTRAL_DOCK_TINT) }
@@ -492,7 +519,7 @@ private fun VideoLiquidDock(
  */
 @Composable
 private fun Plate(glass: ImageBitmap?, film: ImageBitmap?, filmPlate: Boolean, deepSmoke: Boolean, plate: Rect?, scroll: () -> Float, collapse: Float, cover: () -> Float, filmStopped: () -> Float, toSaver: () -> Float, lift: () -> Float, stillOverFilm: Boolean = false) {
-    val corner = if (AerialSettings.compactDockCorners) 28.dp else PlateCorner
+    val corner = (if (AerialSettings.compactDockCorners) 28.dp else PlateCorner) * DockSize.scale(AerialSettings.homeDockSize)
     var shown by remember { mutableStateOf(glass) }
     var under by remember { mutableStateOf<ImageBitmap?>(null) }
     val swap = remember { Animatable(1f) }
@@ -674,6 +701,8 @@ private val PlateTint = floatArrayOf(
     0f, 0f, 0f, 1f, 0f,
 )
 
+private val GridPlateFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix(PlateTint))
+
 /** The glass picture with the plate's tint applied ahead of time, so the plate is one plain draw. */
 private fun plateTinted(src: ImageBitmap): ImageBitmap {
     val out = src.asAndroidBitmap().copy(android.graphics.Bitmap.Config.ARGB_8888, true)
@@ -792,12 +821,17 @@ fun ShelfClock(
             style = Type.ClockDate.copy(shadow = shadow),
             modifier = aside.capBox(Type.ClockDate.fontSize),
         )
+        val context = LocalContext.current
+        val softDigits = remember { DiagLog.softClock(context) }
+        var timeLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
         BasicText(
             timeText(now),
             style = Type.Clock.copy(shadow = shadow),
             modifier = Modifier.padding(top = 16.dp)
                 .toSaverClock(toSaver, Type.Clock.fontSize, 0.dp, drift)
-                .capBox(Type.Clock.fontSize),
+                .capBox(Type.Clock.fontSize)
+                .then(if (softDigits) Modifier.softwareText({ timeLayout }, toSaver) else Modifier),
+            onTextLayout = { timeLayout = it },
         )
         Weather.now?.takeIf { AerialSettings.showWeather }?.let { w ->
             val place = Weather.place?.takeIf { it.length <= 12 }
@@ -866,6 +900,33 @@ private fun Modifier.toSaverClock(progress: () -> Float, fontSize: TextUnit, cap
 }
 
 /**
+ * Draws a line of text from a picture made on the CPU, while [moving] is 0: the GPU's own way with
+ * glyphs this large left the big clock's slopes and curves jagged on ZTE W152D (Amlogic S905L4,
+ * Mali-450, OpenGL ES 2), where drawing Home in software (soft_layer) made them smooth (issue
+ * #1658). Only where [DiagLog.softClock] says so. While the time moves to the screensaver's place,
+ * scaled down, the text is drawn as usual: a picture shrunk to a third would shimmer.
+ */
+private fun Modifier.softwareText(layout: () -> TextLayoutResult?, moving: () -> Float) = drawWithCache {
+    val text = layout()
+    val shadow = text?.layoutInput?.style?.shadow
+    // Room for the shadow, which lies outside the text's box.
+    val pad = shadow?.let { ceil(it.blurRadius + maxOf(abs(it.offset.x), abs(it.offset.y))).toInt() + 2 } ?: 0
+    val w = text?.let { ceil(it.size.width.toFloat()).toInt() + 2 * pad } ?: 0
+    val h = text?.let { ceil(it.size.height.toFloat()).toInt() + 2 * pad } ?: 0
+    val picture = if (text != null && w > 0 && h > 0) {
+        val bitmap = ImageBitmap(w, h)
+        CanvasDrawScope().draw(this, layoutDirection, androidx.compose.ui.graphics.Canvas(bitmap), Size(w.toFloat(), h.toFloat())) {
+            translate(pad.toFloat(), pad.toFloat()) { drawText(text) }
+        }
+        bitmap
+    } else null
+    onDrawWithContent {
+        if (picture == null || moving() > 0f) drawContent()
+        else drawImage(picture, Offset(-pad.toFloat(), -pad.toFloat()))
+    }
+}
+
+/**
  * Lays a line of text out as just its capitals' height, from their top to the baseline, drawn where
  * it was: so a line's box is the ink a reader sees, and lines line up by their tops and baselines.
  * Descenders and accents hang outside the box.
@@ -884,56 +945,51 @@ private fun conditionName(kind: WeatherKind): Int = when (kind) {
     WeatherKind.Fog -> R.string.weather_fog
     WeatherKind.Rain -> R.string.weather_rain
     WeatherKind.Snow -> R.string.weather_snow
+    WeatherKind.Unknown -> R.string.weather_unknown
     WeatherKind.Thunder -> R.string.weather_thunder
 }
 
-private fun clockWeight(normal: FontWeight): FontWeight = if (AerialSettings.clockSizeMode == 2) FontWeight.Bold else normal
+private fun clockWeight(normal: FontWeight): FontWeight = if (AerialSettings.clockSizeMode == 2 || Restricted.elderHome) FontWeight.Bold else normal
 
-private fun clockInk(): Color = when (AerialSettings.clockTextColor) { 1 -> Color(0xFF252A30); 2 -> Color.Black; else -> Color.White }
+private fun clockInk(): Color = Color(DesktopText.ink(AerialSettings.clockTextColor))
 
 /** The desktop header shares one line order for all three alignments. */
 @Composable
 internal fun CleanStyleClock(
-    now: LocalDateTime,
+    clockNow: State<LocalDateTime>,
     modifier: Modifier = Modifier,
     alignment: Alignment.Horizontal = Alignment.Start,
     scale: Float = 1f,
     toSaver: () -> Float = { 0f },
     islandBounds: IslandClockBounds? = null,
+    essentialsOnly: Boolean = false,
+    ink: Color = clockInk(),
 ) {
+    val now by clockNow
     fun track(part: IslandClockPart) = islandBounds?.run { Modifier.trackIslandClock(part) } ?: Modifier
-    val shadow = if (AerialSettings.clockTextColor == 0) Shadow(Color.Black.copy(alpha = 0.34f), Offset(0f, 2f), blurRadius = 12f) else null
+    val shadow = if (DesktopText.light(ink.toArgb())) Shadow(Color.Black.copy(alpha = 0.34f), Offset(0f, 2f), blurRadius = 12f) else null
     val aside = Modifier.graphicsLayer {
         alpha = 1f - (toSaver() * 2.5f).coerceIn(0f, 1f)
         compositingStrategy = CompositingStrategy.ModulateAlpha
     }
-    val greeting = when (now.hour) {
-        in 5..11 -> R.string.home_good_morning
-        in 12..16 -> R.string.home_good_afternoon
-        in 17..21 -> R.string.home_good_evening
-        else -> R.string.home_good_night
-    }
+    val context = LocalContext.current
+    val softDigits = remember { DiagLog.softClock(context) }
+    var timeLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Column(modifier, horizontalAlignment = alignment) {
-        if (AerialSettings.showHomeGreeting) BasicText(
-            stringResource(greeting),
-            style = Type.Body.copy(
-                fontFamily = OutfitMedium, fontWeight = clockWeight(FontWeight.W500),
-                fontSize = 13.sp * scale, letterSpacing = 0.22.em,
-                color = clockInk().copy(alpha = 0.78f), shadow = shadow,
-            ),
-            modifier = aside.then(track(IslandClockPart.Greeting)),
-        )
-        if (AerialSettings.showHomeTime) BasicText(
+        if (!essentialsOnly) ClockGreeting(now, scale, shadow, ink, aside.then(track(IslandClockPart.Greeting)))
+        if (essentialsOnly || AerialSettings.showHomeTime) BasicText(
             timeText(now),
             style = Type.Clock.copy(
                 fontFamily = OutfitLight, fontWeight = clockWeight(FontWeight.W300),
                 fontSize = 54.sp * scale, lineHeight = 59.sp * scale, letterSpacing = (-0.04).em,
-                color = clockInk(), shadow = shadow,
+                color = ink, shadow = shadow,
             ),
             modifier = Modifier.toSaverClock(toSaver, 54.sp * scale, 13.dp * scale)
-                .then(track(IslandClockPart.Time)),
+                .then(track(IslandClockPart.Time))
+                .then(if (softDigits) Modifier.softwareText({ timeLayout }, toSaver) else Modifier),
+            onTextLayout = { if (softDigits) timeLayout = it },
         )
-        if (AerialSettings.showHomeDate) {
+        if (essentialsOnly || AerialSettings.showHomeDate) {
             val date = now.toLocalDate()
             val lunar = if (AerialSettings.showLunarDate) remember(date) { Lunar.text(date) } else null
             val civilDate = dateText(now)
@@ -943,60 +999,87 @@ internal fun CleanStyleClock(
                 dateLine,
                 style = Type.Caption.copy(
                     fontFamily = OutfitRegular, fontWeight = clockWeight(FontWeight.W400),
-                    fontSize = 14.sp * scale, color = clockInk().copy(alpha = 0.88f), shadow = shadow,
+                    fontSize = 14.sp * scale, color = ink.copy(alpha = 0.88f), shadow = shadow,
                 ),
                 modifier = aside.padding(top = 4.dp * scale).then(track(IslandClockPart.Date)),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Weather.now?.takeIf { AerialSettings.showWeather }?.let { w ->
+        Weather.now?.takeIf { essentialsOnly || AerialSettings.showWeather }?.let { w ->
             Row(aside.padding(top = 8.dp * scale).then(track(IslandClockPart.Weather)), verticalAlignment = Alignment.CenterVertically) {
-                GlyphIcon(glyphFor(w), clockInk(), 24.dp * scale, Modifier.padding(end = 6.dp * scale))
+                GlyphIcon(glyphFor(w), ink, 24.dp * scale, Modifier.padding(end = 6.dp * scale))
                 val city = Weather.place?.takeIf { it.isNotBlank() }
-                val range = if (w.high != null && w.low != null) stringResource(R.string.weather_high_low, w.high, w.low) else null
-                val label = listOfNotNull(city, stringResource(R.string.weather_temperature, w.celsius), range).joinToString("  ")
-                BasicText(
-                    label,
-                    style = Type.Title.copy(
-                        fontFamily = OutfitRegular, fontWeight = clockWeight(FontWeight.W400),
-                        fontSize = 17.sp * scale, color = clockInk().copy(alpha = 0.92f), shadow = shadow,
-                    ),
-                )
+                WeatherReading(w, city, Type.Title.copy(
+                    fontFamily = OutfitRegular, fontWeight = clockWeight(FontWeight.W500),
+                    fontSize = 17.sp * scale, color = ink, shadow = shadow,
+                ), scale)
             }
         }
-        DeviceCapacity(aside.padding(top = 6.dp * scale).then(track(IslandClockPart.Capacity)), shadow, scale)
+        if (essentialsOnly && Weather.now == null) BasicText(stringResource(R.string.weather_unknown),
+            style = Type.Title.copy(fontSize = 17.sp * scale, color = ink, shadow = shadow),
+            modifier = aside.padding(top = 8.dp * scale))
+        if (!essentialsOnly) DeviceCapacity(aside.padding(top = 6.dp * scale).then(track(IslandClockPart.Capacity)), shadow, scale, ink, alignment)
+    }
+}
+
+/** The photo and greeting form one line, with the photo at the time column's leading edge. */
+@Composable
+private fun ClockGreeting(now: LocalDateTime, scale: Float, shadow: Shadow?, ink: Color, modifier: Modifier = Modifier) {
+    val avatar = AerialSettings.homeAvatar
+    if (!AerialSettings.showHomeGreeting && avatar == null) return
+    val greeting = if (AerialSettings.useCustomGreeting) AerialSettings.customGreeting else stringResource(
+        when (now.hour) {
+            in 5..11 -> R.string.home_good_morning
+            in 12..16 -> R.string.home_good_afternoon
+            in 17..21 -> R.string.home_good_evening
+            else -> R.string.home_good_night
+        },
+    )
+    Row(modifier.widthIn(max = 330.dp * scale), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp * scale)) {
+        if (avatar != null) {
+            Image(remember(avatar) { avatar.asImageBitmap() }, stringResource(R.string.profile_avatar),
+                Modifier.size(24.dp * scale).clip(CircleShape), contentScale = ContentScale.Crop)
+        }
+        if (AerialSettings.showHomeGreeting) BasicText(
+            greeting, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = Type.Body.copy(fontFamily = OutfitMedium, fontWeight = clockWeight(FontWeight.W500),
+                fontSize = 13.sp * scale, letterSpacing = if (AerialSettings.useCustomGreeting) 0.em else 0.22.em,
+                color = ink.copy(alpha = 0.78f), shadow = shadow),
+        )
     }
 }
 
 /** Poll only while Home is resumed; no background memory polling during video playback. */
 @Composable
-private fun DeviceCapacity(modifier: Modifier = Modifier, shadow: Shadow? = null, scale: Float = 1f) {
+private fun DeviceCapacity(modifier: Modifier = Modifier, shadow: Shadow? = null, scale: Float = 1f, ink: Color = clockInk(), alignment: Alignment.Horizontal = Alignment.Start) {
     if (!AerialSettings.showDeviceCapacity) return
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val values by produceState<Pair<Long, Long>?>(null, context, lifecycle) {
+    val values by produceState<Triple<Long, Long, Long?>?>(null, context, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 value = withContext(Dispatchers.IO) {
                     runCatching {
                         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
                         val memory = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
-                        memory.availMem to StatFs(Environment.getDataDirectory().path).availableBytes
+                        Triple(memory.availMem, StatFs(Environment.getDataDirectory().path).availableBytes,
+                            app.orchard.tv.system.BackgroundMemory.lastBytes)
                     }.getOrNull()
                 }
                 delay(30_000)
             }
         }
     }
-    values?.let { (memory, storage) ->
-        BasicText(
-            stringResource(R.string.home_device_capacity, Formatter.formatShortFileSize(context, memory), Formatter.formatShortFileSize(context, storage)),
-            style = Type.Caption.copy(fontWeight = clockWeight(FontWeight.W400), fontSize = 12.sp * scale, color = clockInk().copy(alpha = 0.85f), shadow = shadow),
-            modifier = modifier,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    values?.let { (memory, storage, last) ->
+        val style = Type.Caption.copy(fontWeight = clockWeight(FontWeight.W400), fontSize = 12.sp * scale, color = ink, shadow = shadow)
+        Column(modifier, horizontalAlignment = alignment) {
+            BasicText(stringResource(R.string.home_device_capacity, Formatter.formatShortFileSize(context, memory),
+                Formatter.formatShortFileSize(context, storage)), style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val reading = last?.let { Formatter.formatShortFileSize(context, it) } ?: stringResource(R.string.home_memory_pending)
+            BasicText(stringResource(R.string.home_background_memory, reading), style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -1004,39 +1087,68 @@ private fun DeviceCapacity(modifier: Modifier = Modifier, shadow: Shadow? = null
  * The compact time, date and weather on the same centerline as the corner Settings button.
  */
 @Composable
-fun CornerClock(now: LocalDateTime, modifier: Modifier = Modifier, toSaver: () -> Float = { 0f }, saving: Boolean = false, showDate: Boolean = false, showCapacity: Boolean = true, scale: Float = 1f) {
+fun CornerClock(clockNow: State<LocalDateTime>, modifier: Modifier = Modifier, toSaver: () -> Float = { 0f }, saving: Boolean = false, showDate: Boolean = false, showCapacity: Boolean = true, scale: Float = 1f, ink: Color = clockInk()) {
+    val now by clockNow
     val drift = heldDrift(saving, now)
-    val dim = clockInk().copy(alpha = 0.92f)
-    val shadow = if (AerialSettings.clockTextColor == 0) Shadow(Color.Black.copy(alpha = 0.5f), blurRadius = 8f) else null
+    val dim = ink
+    val shadow = if (DesktopText.light(ink.toArgb())) Shadow(Color.Black.copy(alpha = 0.5f), blurRadius = 8f) else null
     val timeSize = (Type.Title.fontSize.value * scale).coerceAtMost(22f).sp
     Column(modifier) {
-        if (AerialSettings.showHomeTime || showDate && AerialSettings.showHomeDate || AerialSettings.showWeather && Weather.now != null) Row(Modifier.height(HomeSettingsFocusSize), verticalAlignment = Alignment.CenterVertically) {
-            if (AerialSettings.showHomeTime) BasicText(
-                timeText(now), style = Type.SmallClock.copy(fontWeight = clockWeight(FontWeight.W400), fontSize = timeSize, color = dim, shadow = shadow),
-                modifier = Modifier.toSaverClock(toSaver, timeSize, timeSize.value.dp * CAP_TOP, drift),
-            )
-            if (showDate && AerialSettings.showHomeDate) BasicText(dateText(now), style = Type.Caption.copy(fontWeight = clockWeight(FontWeight.W400), fontSize = Type.Caption.fontSize * scale, color = dim, shadow = shadow), modifier = Modifier.padding(start = if (AerialSettings.showHomeTime) 8.dp * scale else 0.dp))
-            if (showDate && AerialSettings.showHomeDate && AerialSettings.showLunarDate) {
-                val date = now.toLocalDate()
-                val lunar = remember(date) { Lunar.text(date) }
-                if (lunar != null) BasicText(stringResource(R.string.lunar_date_value, lunar),
-                    style = Type.Caption.copy(fontWeight = clockWeight(FontWeight.W400), fontSize = Type.Caption.fontSize * scale, color = dim, shadow = shadow),
-                    modifier = Modifier.padding(start = 8.dp * scale).graphicsLayer {
-                        alpha = 1f - (toSaver() * 2.5f).coerceIn(0f, 1f)
-                    })
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp * scale)) {
+            if (showDate && (AerialSettings.homeAvatar != null || AerialSettings.useCustomGreeting)) {
+                ClockGreeting(now, scale.coerceAtMost(1f), shadow, ink, Modifier.widthIn(max = 120.dp * scale))
             }
-            Weather.now?.takeIf { AerialSettings.showWeather }?.let { w ->
-                val aside = Modifier.graphicsLayer {
-                    alpha = 1f - (toSaver() * 2.5f).coerceIn(0f, 1f)
-                    compositingStrategy = CompositingStrategy.ModulateAlpha
+            if (AerialSettings.showHomeTime || showDate && AerialSettings.showHomeDate || AerialSettings.showWeather && Weather.now != null) Row(Modifier.height(HomeSettingsFocusSize), verticalAlignment = Alignment.CenterVertically) {
+                if (AerialSettings.showHomeTime) BasicText(
+                    timeText(now), style = Type.SmallClock.copy(fontWeight = clockWeight(FontWeight.W400), fontSize = timeSize, color = dim, shadow = shadow),
+                    modifier = Modifier.toSaverClock(toSaver, timeSize, timeSize.value.dp * CAP_TOP, drift),
+                )
+                if (showDate && AerialSettings.showHomeDate) BasicText(dateText(now), style = Type.Caption.copy(fontWeight = clockWeight(FontWeight.W400), fontSize = Type.Caption.fontSize * scale, color = dim, shadow = shadow), modifier = Modifier.padding(start = if (AerialSettings.showHomeTime) 8.dp * scale else 0.dp))
+                if (showDate && AerialSettings.showHomeDate && AerialSettings.showLunarDate) {
+                    val date = now.toLocalDate()
+                    val lunar = remember(date) { Lunar.text(date) }
+                    if (lunar != null) BasicText(stringResource(R.string.lunar_date_value, lunar),
+                        style = Type.Caption.copy(fontWeight = clockWeight(FontWeight.W400), fontSize = Type.Caption.fontSize * scale, color = dim, shadow = shadow),
+                        modifier = Modifier.padding(start = 8.dp * scale).graphicsLayer {
+                            alpha = 1f - (toSaver() * 2.5f).coerceIn(0f, 1f)
+                        })
                 }
-                GlyphIcon(glyphFor(w), dim, 18.dp * scale, aside.padding(start = if (AerialSettings.showHomeTime || showDate && AerialSettings.showHomeDate) 16.dp * scale else 0.dp, end = 6.dp * scale))
-                val place = Weather.place?.takeIf { it.length <= 12 }
-                val range = if (w.high != null && w.low != null) stringResource(R.string.weather_high_low, w.high, w.low) else null
-                BasicText(listOfNotNull(place, stringResource(R.string.weather_temperature, w.celsius), range).joinToString(" "), maxLines = 1, overflow = TextOverflow.Ellipsis, style = Type.Headline.copy(fontWeight = clockWeight(FontWeight.W400), fontSize = Type.Headline.fontSize * scale, color = dim, shadow = shadow), modifier = aside)
+                Weather.now?.takeIf { AerialSettings.showWeather }?.let { w ->
+                    val aside = Modifier.graphicsLayer {
+                        alpha = 1f - (toSaver() * 2.5f).coerceIn(0f, 1f)
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
+                    }
+                    GlyphIcon(glyphFor(w), dim, 18.dp * scale, aside.padding(start = if (AerialSettings.showHomeTime || showDate && AerialSettings.showHomeDate) 16.dp * scale else 0.dp, end = 6.dp * scale))
+                    val place = Weather.place?.takeIf { it.length <= 12 }
+                    WeatherReading(w, place, Type.Headline.copy(
+                        fontWeight = clockWeight(FontWeight.W500), fontSize = Type.Headline.fontSize * scale, color = dim, shadow = shadow,
+                    ), scale, aside)
+                }
             }
         }
-        if (showCapacity) DeviceCapacity(Modifier.graphicsLayer { alpha = 1f - (toSaver() * 2.5f).coerceIn(0f, 1f) }, shadow, scale)
+        if (showCapacity) DeviceCapacity(Modifier.graphicsLayer { alpha = 1f - (toSaver() * 2.5f).coerceIn(0f, 1f) }, shadow, scale, ink)
+    }
+}
+
+@Composable
+private fun WeatherReading(
+    weather: WeatherNow, city: String?, style: TextStyle, scale: Float, modifier: Modifier = Modifier,
+) {
+    val range = if (weather.high != null && weather.low != null)
+        stringResource(R.string.weather_high_low, weather.high, weather.low) else null
+    val current = stringResource(R.string.weather_current_temperature, weather.celsius)
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(9.dp * scale), verticalAlignment = Alignment.CenterVertically) {
+        BasicText(
+            listOfNotNull(city, current).joinToString("  "),
+            style = style, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (range != null) BasicText(
+            "·  $range",
+            style = style.copy(fontSize = style.fontSize * 0.8f, fontWeight = FontWeight.W400),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
     }
 }
 
@@ -1047,6 +1159,7 @@ private fun glyphFor(w: WeatherNow): Glyph = when (w.kind) {
     WeatherKind.Fog -> Glyph.CloudFog
     WeatherKind.Rain -> Glyph.CloudRain
     WeatherKind.Snow -> Glyph.CloudSnow
+    WeatherKind.Unknown -> Glyph.Cloud
     WeatherKind.Thunder -> Glyph.CloudBolt
 }
 
@@ -1066,72 +1179,71 @@ internal val HomeSettingsButtonWidth = 49.dp
 internal val HomeSettingsButtonHeight = 40.dp
 internal val HomeSettingsFocusSize = 28.dp
 
-/** Three shortcuts share a single capsule; the label never changes its measured width. */
+internal val HomeShortcutStep = 40.dp
+
+/** Keep the gear at the end and use the same focus and idle treatment for every action. */
 @Composable
-fun StatusPills(
+internal fun StatusPills(
+    shortcuts: List<DesktopShortcut>,
     network: NetworkStatus,
     enabled: Boolean,
-    networkFocusRequester: FocusRequester,
-    settingsFocusRequester: FocusRequester,
-    wallpaperFocusRequester: FocusRequester,
-    onFocused: (Boolean) -> Unit,
-    onNetworkClick: () -> Unit,
-    onSettingsClick: () -> Unit,
-    onWallpaperClick: () -> Unit,
+    requesterFor: (DesktopShortcut?) -> FocusRequester,
+    onFocusWithin: (Boolean) -> Unit,
+    onButtonFocused: (DesktopShortcut?) -> Unit,
+    onClick: (DesktopShortcut?) -> Unit,
     modifier: Modifier = Modifier,
-    islandUp: () -> FocusRequester = { FocusRequester.Default },
-    islandDown: () -> FocusRequester = { FocusRequester.Default },
+    pointerEnabled: Boolean = true,
+    upTarget: () -> FocusRequester = { FocusRequester.Default },
+    downTarget: () -> FocusRequester = { FocusRequester.Default },
 ) {
-    var selected by remember { mutableStateOf<Int?>(null) }
-    val guard = true
-    val labels = if (guard) listOf(stringResource(R.string.cc_settings)) else listOf(stringResource(R.string.home_wallpaper_screensaver), stringResource(R.string.home_network_settings), stringResource(R.string.cc_settings))
-    val requesters = if (guard) listOf(settingsFocusRequester) else listOf(wallpaperFocusRequester, networkFocusRequester, settingsFocusRequester)
-    val actions = if (guard) listOf(onSettingsClick) else listOf(onWallpaperClick, onNetworkClick, onSettingsClick)
-    val width = if (guard) HomeSettingsButtonWidth else 130.dp
-    Column(modifier.width(width)) {
-        Box(Modifier.width(width).height(HomeSettingsButtonHeight)) {
-        if (!guard) Box(Modifier.matchParentSize().graphicsLayer { alpha = if (AerialSettings.plateStyle == 0) 0.85f else 0.48f }.liquidGlass(20.dp))
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            requesters.forEachIndexed { index, requester ->
-                if (index > 0) Box(Modifier.width(1.dp).height(16.dp).background(Color.White.copy(alpha = 0.26f)))
-                Pressable(
-                    onClick = actions[index],
-                    enabled = enabled,
-                    focusRequester = requester,
-                    focusedScale = 1f,
-                    modifier = Modifier.width(39.dp).height(34.dp)
-                        .focusProperties {
-                            left = requesters.getOrNull(index - 1) ?: FocusRequester.Cancel
-                            right = requesters.getOrNull(index + 1) ?: FocusRequester.Cancel
-                            if (requester == settingsFocusRequester) {
-                                up = islandUp()
-                                down = islandDown()
-                            }
-                        }
-                        .semantics { contentDescription = labels[index] },
-                ) { state ->
-                    LaunchedEffect(state.focused) {
-                        if (state.focused) selected = index else if (selected == index) selected = null
-                        onFocused(state.focused)
+    val buttons = remember(shortcuts) { shortcuts + listOf<DesktopShortcut?>(null) }
+    Row(
+        modifier.height(HomeSettingsButtonHeight).onFocusChanged { onFocusWithin(it.hasFocus) }
+            .focusGroup().padding(horizontal = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(1.dp),
+    ) {
+        buttons.forEachIndexed { index, shortcut ->
+            key(shortcut) {
+                val glyph = when (shortcut) {
+                    DesktopShortcut.Source -> Glyph.Input
+                    DesktopShortcut.Network -> when (network.kind) {
+                        NetKind.Wifi -> Glyph.Wifi
+                        NetKind.Other -> Glyph.Globe; NetKind.Ethernet -> Glyph.Ethernet
+                        NetKind.Offline -> Glyph.Offline
                     }
+                    DesktopShortcut.Clean -> Glyph.ControlClean
+                    DesktopShortcut.Power -> Glyph.Power
+                    DesktopShortcut.Wallpaper -> Glyph.Photo
+                    null -> Glyph.Gear
+                }
+                Pressable(
+                    onClick = { onClick(shortcut) },
+                    enabled = enabled,
+                    pointerEnabled = pointerEnabled,
+                    focusRequester = requesterFor(shortcut),
+                    focusedScale = 1f,
+                    label = stringResource(shortcut?.label ?: R.string.cc_settings),
+                    modifier = Modifier.width(HomeShortcutStep - 1.dp).height(34.dp)
+                        .onFocusChanged { if (it.isFocused) onButtonFocused(shortcut) }
+                        .focusProperties {
+                            left = if (index > 0) requesterFor(buttons[index - 1]) else FocusRequester.Cancel
+                            right = if (index < buttons.lastIndex) requesterFor(buttons[index + 1]) else FocusRequester.Cancel
+                            up = upTarget()
+                            down = downTarget()
+                        },
+                ) { state ->
                     val background by animateColorAsState(
                         if (state.focused) Color.White.copy(alpha = 0.92f) else Color.Transparent,
-                        tween(150, easing = Motion.EaseOut), label = "capsule-focus",
+                        tween(150, easing = Motion.EaseOut), label = "header-action-focus",
                     )
-                    Box(Modifier.align(Alignment.Center).size(HomeSettingsFocusSize).clip(CircleShape).background(background), contentAlignment = Alignment.Center) {
-                        GlyphIcon(if (guard) Glyph.Gear else when (index) {
-                            0 -> Glyph.Photo
-                            1 -> when (network.kind) { NetKind.Wifi -> Glyph.Wifi; NetKind.Ethernet -> Glyph.Ethernet; NetKind.Offline -> Glyph.Offline }
-                            2 -> Glyph.Gear
-                            else -> Glyph.Trash
-                        }, if (state.focused) Color(0xFF17202D) else Color.White.copy(alpha = 0.94f), 18.dp, level = network.level)
+                    Box(Modifier.align(Alignment.Center).size(HomeSettingsFocusSize).clip(CircleShape).background(background),
+                        contentAlignment = Alignment.Center) {
+                        GlyphIcon(glyph, if (state.focused) Color(0xFF17202D) else Color.White.copy(alpha = 0.94f),
+                            18.dp, level = network.level)
                     }
                 }
             }
-        }
         }
     }
 }
@@ -1150,7 +1262,11 @@ private fun CapsuleGlyph(index: Int, color: Color, network: NetworkStatus) {
                     drawCircle(color, 1.6f, Offset(16.5f, 7.5f), style = stroke)
                     drawPath(Path().apply { moveTo(3f, 17f); lineTo(8f, 11f); lineTo(13f, 16f); lineTo(16f, 13f); lineTo(21f, 18f) }, color, style = stroke)
                 }
-                1 -> if (network.kind == NetKind.Ethernet) {
+                1 -> if (network.kind == NetKind.Other) {
+                    drawCircle(color, 9f, Offset(12f, 12f), style = stroke)
+                    drawOval(color, Offset(8f, 3f), Size(8f, 18f), style = stroke)
+                    line(3f, 12f, 21f, 12f)
+                } else if (network.kind == NetKind.Ethernet) {
                     drawRoundRect(color, Offset(8f, 2f), Size(8f, 6f), CornerRadius(1.5f), style = stroke)
                     line(12f, 8f, 12f, 13f); line(5f, 13f, 19f, 13f)
                     line(5f, 13f, 5f, 17f); line(19f, 13f, 19f, 17f)

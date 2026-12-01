@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.SystemClock
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
@@ -19,8 +20,14 @@ import android.util.Log
  */
 object Brightness {
     private const val XIAOMI_BACKLIGHT = "picture_backlight"
+    // Xiaomi's panel's own key on newer firmware, read where it exists and written with the other
+    // (the full app's Brightness.XIAOMI_PANEL_BACKLIGHT, issue #1752).
+    private const val XIAOMI_PANEL_BACKLIGHT = "xiaomi_picture_backlight"
     private var mitvLevel: Int? = null
-    private var writeFailed = false
+    // A vendor picture service may be unavailable during boot. Reading becomes eligible again
+    // after a minute; the next write still requires a fresh action on the remote.
+    private const val WRITE_COOLDOWN_MS = 60_000L
+    @Volatile private var retryAfter = 0L
 
     private fun installed(context: Context, pkg: String) = runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
 
@@ -43,7 +50,7 @@ object Brightness {
 
     /** Current level as 0..1, or null when Lite cannot change it on this TV. */
     fun level(context: Context): Float? {
-        if (writeFailed) return null
+        if (SystemClock.elapsedRealtime() < retryAfter) return null
         if (hidden(context)) return null
         // Hisense laser: the light source's own level, which screen_brightness does not touch.
         HisenseLaserPanel.level(context)?.let { return it }
@@ -56,6 +63,7 @@ object Brightness {
         return when {
             usesXiaomiBacklight(context) -> {
                 if (context.checkCallingOrSelfPermission("android.permission.WRITE_SECURE_SETTINGS") != PackageManager.PERMISSION_GRANTED) return null
+                Settings.Global.getString(r, XIAOMI_PANEL_BACKLIGHT)?.toIntOrNull()?.let { return it.coerceIn(0, 100) / 100f }
                 Settings.Global.getInt(r, XIAOMI_BACKLIGHT, 50) / 100f
             }
             MitvPanel.usable(context) -> (mitvLevel ?: MitvPanel.level(context) ?: storedLevel(context) ?: 50) / 100f
@@ -100,19 +108,22 @@ object Brightness {
                 mitvLevel = next
                 context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().putInt("mitv_backlight", next).apply()
             }.isSuccess
-            if (!applied) { writeFailed = true; return null }
+            if (!applied) { retryAfter = SystemClock.elapsedRealtime() + WRITE_COOLDOWN_MS; return null }
             return next / 100f
         }
         runCatching {
             when {
                 installed(context, "com.tcl.settings") && TclPicture.backlight(context) != null -> TclPicture.setBacklight(context, next)
-                usesXiaomiBacklight(context) -> check(Settings.Global.putInt(r, XIAOMI_BACKLIGHT, next))
+                usesXiaomiBacklight(context) -> {
+                    if (Settings.Global.getString(r, XIAOMI_PANEL_BACKLIGHT) != null) Settings.Global.putInt(r, XIAOMI_PANEL_BACKLIGHT, next)
+                    check(Settings.Global.putInt(r, XIAOMI_BACKLIGHT, next))
+                }
                 else -> {
                     Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
                     check(Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS, (next * 255 / 100).coerceAtLeast(1)))
                 }
             }
-        }.onFailure { writeFailed = true }
+        }.onFailure { retryAfter = SystemClock.elapsedRealtime() + WRITE_COOLDOWN_MS }
         return level(context)
     }
 

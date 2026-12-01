@@ -9,7 +9,6 @@ import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -77,8 +76,8 @@ class AerialDream : DreamService(), LifecycleOwner, SavedStateRegistryOwner {
             ComposeView(this).apply {
                 setContent {
                     CompositionLocalProvider(LocalDensity provides Density(canvas, LocalDensity.current.fontScale)) {
-                        val now by rememberNow()
-                        Screensaver(visible = true, apps = emptyList(), now = now, skips = skips)
+                        val clockNow = rememberNow()
+                        Screensaver(visible = true, apps = emptyList(), clockNow = clockNow, skips = skips)
                     }
                 }
             },

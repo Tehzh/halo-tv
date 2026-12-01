@@ -27,7 +27,7 @@ internal class BingSheet(context: Context, close: () -> Unit, private val applie
     private var pageData: JSONObject? = null
 
     init {
-        setBackgroundColor(0xFF142438.toInt())
+        setBackgroundDrawable(HaloSettingsMaterial.background(context))
         val area = Viewport(context)
         addView(area, FrameLayout.LayoutParams(Ui.pxi(848f), Ui.pxi(488f), Gravity.CENTER))
         area.addView(col, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))

@@ -11,6 +11,19 @@ import javax.net.ssl.HttpsURLConnection
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [23])
 class AerialThumbnailTlsTest {
+    @Test fun unconnectedLegacySocketSupportsTls12WithoutChangingGlobalDefaults() {
+        val global = HttpsURLConnection.getDefaultSSLSocketFactory()
+        CompatibleHttp.init(RuntimeEnvironment.getApplication())
+        val connection = CompatibleHttp.open("https://ygn-bing-wallpaper.pages.dev/data/index.json") as HttpsURLConnection
+        (connection.sslSocketFactory.createSocket() as javax.net.ssl.SSLSocket).use {
+            assertTrue("TLSv1.2" in it.enabledProtocols)
+            assertFalse("SSLv3" in it.enabledProtocols)
+        }
+        assertSame(global, HttpsURLConnection.getDefaultSSLSocketFactory())
+        assertSame(HttpsURLConnection.getDefaultHostnameVerifier(), connection.hostnameVerifier)
+        connection.disconnect()
+    }
+
     @Test fun legacyAppleTrustDoesNotChangeGlobalTrustOrHostVerification() {
         val context = RuntimeEnvironment.getApplication()
         val defaultSocket = HttpsURLConnection.getDefaultSSLSocketFactory()

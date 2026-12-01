@@ -89,7 +89,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
-import app.orchard.tv.apps.AppEntry
 import app.orchard.tv.apps.TileArt
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +97,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import app.orchard.tv.settings.AerialSettings
+import app.orchard.tv.settings.DockSize
 import app.orchard.tv.settings.FocusStyle
 import app.orchard.tv.system.Sounds
 import app.orchard.tv.ui.components.isSelect
@@ -134,7 +134,8 @@ fun Rect.asFocusedTile(): Rect {
 
 /** Half a sine wave, so a back-and-forth eases through each turn. */
 private val SineEasing = Easing { t -> (1f - cos(PI * t).toFloat()) / 2f }
-internal fun appTileCorner(compact: Boolean) = if (compact) 14.dp else 21.dp
+internal fun appTileCorner(compact: Boolean, width: Dp? = null) =
+    (if (compact) 14.dp else 21.dp) * (width?.let { DockSize.cornerScale(it.value) } ?: 1f)
 private const val RIM_AT_REST = 0.07f
 
 // High-contrast focus frame: a white ring this far outside the tile, as tvOS draws it.
@@ -151,7 +152,8 @@ private val RingWidth = 3.dp
  */
 @Composable
 fun AppTile(
-    app: AppEntry,
+    label: String,
+    art: TileArt,
     width: Dp,
     height: Dp,
     focusRequester: FocusRequester,
@@ -171,26 +173,27 @@ fun AppTile(
     nameOnPlate: Boolean = false,
 ) {
     val compactCorners = AerialSettings.compactDockCorners
-    val corner = appTileCorner(compactCorners)
+    val corner = appTileCorner(compactCorners, width)
     val reduced = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
     var focused by remember { mutableStateOf(false) }
+    var focusedFaceRevision by remember(art.back) { mutableIntStateOf(0) }
     val tileDensity = androidx.compose.ui.platform.LocalDensity.current.density
-    LaunchedEffect(app.art.back, focused, moving, width, height, compactCorners, tileDensity) {
-        if (!(focused || moving) || app.art.placeholder) return@LaunchedEffect
+    LaunchedEffect(art.back, focused, moving, width, height, compactCorners, tileDensity) {
+        if (!(focused || moving) || art.placeholder) return@LaunchedEffect
         // Never rasterize a new bitmap from onDraw. While a focus face is being prepared,
         // drawing scales the already prepared rest face for those first few animation frames.
+        val fw = focusedPx(width.value * tileDensity)
+        val fh = focusedPx(height.value * tileDensity)
+        if (TileFaces.ready(art.back, fw, fh, compactCorners) != null) return@LaunchedEffect
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val w = (width.value * tileDensity).roundToInt().coerceAtLeast(1)
-            val h = (height.value * tileDensity).roundToInt().coerceAtLeast(1)
-            val fw = focusedPx(width.value * tileDensity)
-            val fh = focusedPx(height.value * tileDensity)
-            TileFaces.face(app.art.back, fw, fh, compactCorners,
+            TileFaces.face(art.back, fw, fh, compactCorners,
                 corner.value * tileDensity * fw / w, 0.5f * tileDensity * fw / w)
         }
-        TileFaces.changed()
+        focusedFaceRevision++
     }
     // Once per tile: a focused one drawn from its artwork before its face was made (issue #654).
     val rawLogged = remember { booleanArrayOf(false) }
@@ -427,7 +430,7 @@ fun AppTile(
                 // The tile's name for a screen reader (TalkBack, issue #1476), whether or not it is
                 // drawn under the tile; double tap opens the app, a long one opens its menu.
                 .semantics {
-                    contentDescription = app.label
+                    contentDescription = label
                     role = Role.Button
                     if (enabled) {
                         onClick { Sounds.select(); click(position.bounds()); true }
@@ -437,7 +440,6 @@ fun AppTile(
                 .focusable(enabled),
         ) {
             Spacer(Modifier.fillMaxSize().drawWithCache {
-                val art = app.art
                 val w = size.width.roundToInt()
                 val h = size.height.roundToInt()
                 val full = IntSize(w, h)
@@ -472,6 +474,7 @@ fun AppTile(
                     val pw = if (lifted) fw else w
                     val ph = if (lifted) fh else h
                     // Read here so the tile draws again when the faces it waits for are made.
+                    focusedFaceRevision
                     TileFaces.version
                     // Lite: no sheen (a shader per frame) and no parallax on the focused tile.
                     val lite = AerialSettings.lite
@@ -482,7 +485,7 @@ fun AppTile(
                             // Cut to the outline here too, not only by the layer: Redmi X50 (MiTV-NSOP0,
                             // Novatek, Android 9) showed the focused tile square-cornered as Back
                             // started the screensaver (issue #654). Only until the face is made.
-                            if (!rawLogged[0] && (focused || lift > 0.01f)) { rawLogged[0] = true; DiagLog.i("tile ${app.label} drawn before its face, ${pw}x$ph") }
+                            if (!rawLogged[0] && (focused || lift > 0.01f)) { rawLogged[0] = true; DiagLog.i("tile $label drawn before its face, ${pw}x$ph") }
                             clipPath(smoothRectPath(Rect(0f, 0f, pw.toFloat(), ph.toFloat()), corner.toPx() * pw / size.width)) {
                                 drawImage(art.back, dstSize = IntSize(pw, ph), filterQuality = FilterQuality.Medium)
                             }
@@ -545,7 +548,7 @@ fun AppTile(
         }
 
         if (showName && DiagLayers.shows("names")) BasicText(
-            text = app.label,
+            text = label,
             style = Type.Headline.copy(
                 textAlign = TextAlign.Center,
                 // Names sit on the wallpaper; a soft shadow keeps them readable over bright photos.
@@ -641,14 +644,14 @@ object TileFaces {
      * Sizes worked out exactly as AppTile's: a face of another size is simply made there.
      */
     suspend fun prepare(arts: List<TileArt>, screenW: Int, density: Float, focused: Boolean = false) = coroutineScope {
-        val tileW = restTileWidth((screenW / density).dp, AerialSettings.homeColumns, AerialSettings.dockSize).value * density
+        val tileW = restTileWidth((screenW / density).dp, AerialSettings.homeColumns, AerialSettings.homeDockSize).value * density
         val tileH = tileW * 9f / 16f
         val w = tileW.roundToInt()
         val h = tileH.roundToInt()
         val fw = if (focused) focusedPx(tileW) else w
         val fh = if (focused) focusedPx(tileH) else h
         val compactCorners = AerialSettings.compactDockCorners
-        val radius = appTileCorner(compactCorners).value * density * fw / w
+        val radius = appTileCorner(compactCorners, (tileW / density).dp).value * density * fw / w
         val rim = 0.5f * density * fw / w
         if (!focused) {
             val key = FaceSize(w, h, compactCorners)

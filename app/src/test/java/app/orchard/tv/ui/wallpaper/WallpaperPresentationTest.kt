@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -35,12 +36,13 @@ class WallpaperPresentationTest {
         try {
             compose.runOnUiThread {
                 host.setup().get().setContent {
-                    val visible = overlay.value is Overlay.WallpaperPicker || overlay.value == Overlay.Wallpaper
+                    val visible = overlay.value is Overlay.WallpaperPicker || overlay.value is Overlay.Wallpaper
                     val picker = rememberPresentedWallpaperPicker(visible, overlay.value as? Overlay.WallpaperPicker)
                     AnimatedVisibility(visible, exit = fadeOut(tween(180))) {
                         if (picker != null) key(picker) {
                             var tab by remember { mutableStateOf(picker.initialCategory) }
-                            WallpaperCategorySidebar(tab, visible, picker.initialCategory) { tab = it }
+                            WallpaperCategorySidebar(tab, visible, remember { FocusRequester() },
+                                remember { FocusRequester() }, uploadReady = false) { tab = it }
                         } else BasicText("HaloTV settings")
                     }
                 }
@@ -63,7 +65,7 @@ class WallpaperPresentationTest {
             compose.onNodeWithText(dynamic).assertIsFocused()
             compose.runOnIdle { overlay.value = Overlay.WallpaperPicker(localVideos = false) }
             compose.onNodeWithText(still).assertIsFocused()
-            compose.runOnIdle { overlay.value = Overlay.Wallpaper }
+            compose.runOnIdle { overlay.value = Overlay.Wallpaper() }
             compose.onNodeWithText("HaloTV settings").assertExists()
         } finally {
             compose.mainClock.autoAdvance = true

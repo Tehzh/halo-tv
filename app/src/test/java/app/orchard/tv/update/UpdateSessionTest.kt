@@ -1,5 +1,6 @@
 package app.orchard.tv.update
 
+import kotlinx.coroutines.launch
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -14,6 +15,8 @@ import android.os.Looper
 import androidx.core.content.FileProvider
 import app.orchard.tv.BuildConfig
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -80,36 +83,171 @@ class UpdateSessionTest {
         Updates.testApk = null
     }
 
-    @Test
-    fun downloadAndCommitDoNotClaimTheInstallerIsAlreadyVisible() {
+    private fun prepareSignedDownload() {
         shadowOf(app.packageManager).setCanRequestPackageInstalls(true)
         val releaseSigner = android.content.pm.Signature(javaClass.getResourceAsStream("/halo-independent-cert.der")!!.use { it.readBytes() })
         val installed = app.packageManager.getPackageInfo(app.packageName, 0)
         @Suppress("DEPRECATION")
         installed.signatures = arrayOf(releaseSigner)
         shadowOf(app.packageManager).installPackage(installed)
-        shadowOf(app.packageManager).setPackageArchiveInfo(apk.path, PackageInfo().apply {
+        val incoming = PackageInfo().apply {
             @Suppress("DEPRECATION")
             signatures = arrayOf(releaseSigner)
             packageName = app.packageName
             applicationInfo = android.content.pm.ApplicationInfo().apply { minSdkVersion = 21; metaData = android.os.Bundle().apply { putString("app.halotv.update.variant", BuildConfig.FLAVOR) } }
-            versionName = "3.1"
+            versionName = "4.0"
             setLongVersionCode(BuildConfig.VERSION_CODE + 1L)
-        })
+        }
+        shadowOf(app.packageManager).setPackageArchiveInfo(apk.path, incoming)
+        shadowOf(app.packageManager).setPackageArchiveInfo(File(apk.parentFile, "incoming.apk").path, incoming)
         Updates.testApk = File(app.cacheDir, "update-test.apk").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+    }
 
-        Updates.install(app)
+    private inline fun withOffer(release: Updates.Release, test: () -> Unit) {
+        val version = ReflectionHelpers.getField<androidx.compose.runtime.MutableState<String?>>(Updates, "available\$delegate")
+        val previousVersion = version.value
+        val previousUrl = ReflectionHelpers.getField<String?>(Updates, "availableApkUrl")
+        val previousSha = ReflectionHelpers.getField<String?>(Updates, "expectedSha")
+        val previousCode = ReflectionHelpers.getField<Long?>(Updates, "expectedCode")
+        try {
+            version.value = release.version
+            ReflectionHelpers.setField(Updates, "availableApkUrl", release.apkUrl)
+            ReflectionHelpers.setField(Updates, "expectedSha", release.sha256)
+            ReflectionHelpers.setField(Updates, "expectedCode", release.code)
+            test()
+        } finally {
+            version.value = previousVersion
+            ReflectionHelpers.setField(Updates, "availableApkUrl", previousUrl)
+            ReflectionHelpers.setField(Updates, "expectedSha", previousSha)
+            ReflectionHelpers.setField(Updates, "expectedCode", previousCode)
+        }
+    }
+
+    private fun awaitDownload() {
         val deadline = System.nanoTime() + 10_000_000_000L
         while (Updates.install is Updates.Install.Downloading && System.nanoTime() < deadline) {
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(10)
         }
+    }
 
+    @Test
+    fun downloadAndCommitDoNotClaimTheInstallerIsAlreadyVisible() {
+        prepareSignedDownload()
+        Updates.install(app)
+        awaitDownload()
         assertEquals(Updates.Install.Waiting, Updates.install)
         assertEquals(1, installer.mySessions.size)
         assertNull(shadowOf(app).nextStartedActivity)
         Updates.resetInstall()
         assertEquals(Updates.Install.Waiting, Updates.install)
+    }
+
+    @Test
+    fun unlistedOrIncompleteOfferCannotReplaceTheReadyApk() = kotlinx.coroutines.runBlocking {
+        prepareSignedDownload()
+        val old = "previously verified APK"
+        apk.writeText(old)
+        val bytes = "new upload".toByteArray()
+        Updates.testApk!!.writeBytes(bytes)
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        val release = Updates.Release("4.0", "https://example.invalid/test.apk", "",
+            sha256 = digest, code = BuildConfig.VERSION_CODE + 1L)
+        for (invalid in listOf(release.copy(sha256 = "0".repeat(64)), release.copy(code = 1L),
+                release.copy(version = "4.1"), release.copy(packageId = "another.package"))) {
+            assertNull(Updates.downloadFrom(app, apk, invalid, acceptUnlistedTestApk = false))
+            assertEquals(old, apk.readText())
+            assertFalse(File(apk.parentFile, "incoming.apk").exists())
+        }
+        withOffer(release) {
+            assertNotNull(Updates.downloadFrom(app, apk, release, acceptUnlistedTestApk = false))
+        }
+        assertArrayEquals(bytes, apk.readBytes())
+        assertFalse(File(apk.parentFile, "incoming.apk").exists())
+    }
+
+    @Test
+    fun unavailableWebsiteAndMirrorPreserveTheReadyFile() = kotlinx.coroutines.runBlocking {
+        prepareSignedDownload()
+        Updates.testApk = null
+        val old = "existing APK"
+        apk.writeText(old)
+        val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        val base = "http://127.0.0.1:$port"
+        val release = Updates.Release("4.0", "$base/primary", "", mirrorUrl = "$base/mirror")
+        assertNull(Updates.downloadFrom(app, apk, release))
+        assertEquals(old, apk.readText())
+        assertFalse(File(apk.parentFile, "incoming.apk").exists())
+    }
+
+    @Test
+    fun phoneStagingWriteFailureKeepsThePreviousCompatibleInstallerAvailable() {
+        prepareSignedDownload()
+        val old = "ready for compatible install"
+        apk.writeText(old)
+        val candidate = File(apk.parentFile, "incoming.apk")
+        val obstruction = File(candidate, "busy")
+        candidate.mkdir()
+        obstruction.writeText("occupied")
+        try {
+            val upload = File(app.cacheDir, "phone.apk").apply { writeText("confirmed upload") }
+            Updates.installFromPhone(app, upload)
+            awaitDownload()
+            assertEquals(Updates.Install.Failed(Updates.Failure.Download), Updates.install)
+            assertTrue(Updates.downloaded)
+            assertEquals(old, apk.readText())
+            assertTrue(installer.mySessions.isEmpty())
+        } finally {
+            obstruction.delete()
+            candidate.delete()
+        }
+    }
+
+    @Test
+    fun feedChangeDuringDownloadDoesNotReplaceThePreviousCompatibleApk() {
+        prepareSignedDownload()
+        val previous = "previously verified bytes"
+        apk.writeText(previous)
+        val bytes = Updates.testApk!!.readBytes()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        val first = Updates.Release("4.0", "https://example.invalid/first.apk", "", sha256 = digest,
+            code = BuildConfig.VERSION_CODE + 1L)
+        withOffer(first) {
+            Updates.install(app)
+            // With Main paused, switch the offer before it can publish the verified candidate.
+            withOffer(first.copy(version = "4.1")) {
+                awaitDownload()
+                assertEquals(Updates.Install.Idle, Updates.install)
+                assertTrue(Updates.downloaded)
+                assertEquals(previous, apk.readText())
+                assertFalse(File(apk.parentFile, "incoming.apk").exists())
+                assertTrue(installer.mySessions.isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun feedChangeWhileCheckingTheCachedApkNeverOpensTheOldInstaller() {
+        prepareSignedDownload()
+        val offeredVersion = ReflectionHelpers.getField<androidx.compose.runtime.MutableState<String?>>(Updates, "available\$delegate")
+        val oldVersion = offeredVersion.value
+        val oldUrl = ReflectionHelpers.getField<String?>(Updates, "availableApkUrl")
+        try {
+            offeredVersion.value = "4.0"
+            ReflectionHelpers.setField(Updates, "availableApkUrl", "https://example.invalid/halotv.apk")
+            Updates.install(app)
+            // Model the concurrent feed completion before the Main dispatcher commits the result.
+            offeredVersion.value = "4.1"
+            awaitDownload()
+            assertEquals(Updates.Install.Idle, Updates.install)
+            assertTrue(installer.mySessions.isEmpty())
+            assertNull(shadowOf(app).nextStartedActivity)
+        } finally {
+            offeredVersion.value = oldVersion
+            ReflectionHelpers.setField(Updates, "availableApkUrl", oldUrl)
+        }
     }
 
     @Test
@@ -334,11 +472,16 @@ class UpdateSessionTest {
     }
 
     private fun commit(): Int {
-        assertTrue(ReflectionHelpers.callInstanceMethod(Updates, "installBySession",
-            ClassParameter.from(Context::class.java, app),
-            ClassParameter.from(File::class.java, apk),
-            ClassParameter.from(Boolean::class.javaPrimitiveType!!, false),
-        ))
+        var committed: Boolean? = null
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main.immediate).launch {
+            committed = Updates.installBySession(app, apk, withDm = false)
+        }
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (committed == null && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+        assertEquals(true, committed)
         assertEquals(Updates.Install.Waiting, Updates.install)
         assertNull(shadowOf(app).nextStartedActivity)
         return installer.mySessions.single().sessionId

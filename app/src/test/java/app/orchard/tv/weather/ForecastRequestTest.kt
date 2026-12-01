@@ -15,7 +15,7 @@ class ForecastRequestTest {
     private val url = "https://api.open-meteo.com/v1/forecast"
     private val forecast = """{"current":{"temperature_2m":20}}"""
 
-    @Test fun timeoutRetriesHttpsBeforeFallingBack() {
+    @Test fun timeoutRetriesOnceWithFreshHttps() {
         val attempts = mutableListOf<Pair<String, Boolean>>()
         val result = ForecastRequest.fetch(url) { address, fresh ->
             attempts += address to fresh
@@ -26,24 +26,26 @@ class ForecastRequestTest {
         assertEquals(listOf(url to false, url to true), attempts)
     }
 
-    @Test fun timeoutOnBothHttpsConnectionsStillTriesTheLegacyRoute() {
+    @Test fun timeoutNeverDowngradesToCleartext() {
         val attempts = mutableListOf<Pair<String, Boolean>>()
-        ForecastRequest.fetch(url) { address, fresh ->
-            attempts += address to fresh
-            if (address.startsWith("https:")) throw SocketTimeoutException()
-            forecast
+        assertThrows(SocketTimeoutException::class.java) {
+            ForecastRequest.fetch(url) { address, fresh ->
+                attempts += address to fresh
+                throw SocketTimeoutException()
+            }
         }
-        assertEquals(listOf(url to false, url to true, url.replace("https:", "http:") to true), attempts)
+        assertEquals(listOf(url to false, url to true), attempts)
     }
 
-    @Test fun preservesLegacyTlsCompatibilityButDoesNotRepeatHttpErrors() {
+    @Test fun tlsAndStatusErrorsDoNotSendAnInsecureRequest() {
         val attempts = mutableListOf<String>()
-        ForecastRequest.fetch(url) { address, _ ->
-            attempts += address
-            if (address.startsWith("https:")) throw SSLHandshakeException("legacy TLS")
-            forecast
+        assertThrows(SSLHandshakeException::class.java) {
+            ForecastRequest.fetch(url) { address, _ ->
+                attempts += address
+                throw SSLHandshakeException("legacy TLS")
+            }
         }
-        assertEquals(listOf(url, url.replace("https:", "http:")), attempts)
+        assertEquals(listOf(url), attempts)
         attempts.clear()
         assertThrows(ForecastRequest.Status::class.java) {
             ForecastRequest.fetch(url) { address, _ ->

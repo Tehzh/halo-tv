@@ -1,5 +1,10 @@
 package app.orchard.tv.ui.home
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.runtime.key
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -25,6 +30,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.border
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -55,10 +61,12 @@ import app.orchard.tv.apps.AppEntry
 import app.orchard.tv.guard.HomeGuardService
 import app.orchard.tv.guard.KidsWatch
 import app.orchard.tv.settings.KidsLock
+import app.orchard.tv.ui.components.applySettingsFrost
 import app.orchard.tv.settings.KidsTime
 import app.orchard.tv.settings.Restricted
 import app.orchard.tv.settings.RestrictedKind
-import app.orchard.tv.ui.components.settingsFrost
+import app.orchard.tv.settings.FamilyDesktop
+import app.orchard.tv.ui.components.HaloSettingsMaterial
 import app.orchard.tv.ui.components.Pressable
 import app.orchard.tv.ui.components.consumeTaps
 import app.orchard.tv.ui.components.smoothBackground
@@ -102,61 +110,108 @@ private fun clockText(ms: Long): String =
  * choice is kept at once; "Start" goes into the mode.
  */
 @Composable
-fun KidsSetupSheet(visible: Boolean, candidates: List<AppEntry>, onStart: () -> Unit, onDismiss: () -> Unit) {
-    BackHandler(enabled = visible, onBack = onDismiss)
+internal fun KidsSetupSheet(
+    mode: RestrictedKind?,
+    candidates: List<AppEntry>,
+    onStart: (RestrictedKind) -> Unit,
+    onStartup: (RestrictedKind, Boolean) -> Unit,
+    onDismiss: (RestrictedKind) -> Unit,
+) {
+    var shown by remember { mutableStateOf(mode ?: RestrictedKind.Kids) }
+    if (mode != null && mode != shown) shown = mode
+    val visible = mode != null
+    val dismiss = { onDismiss(shown) }
+    BackHandler(enabled = visible, onBack = dismiss)
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(200, easing = Motion.EaseOut)) + scaleIn(tween(300, easing = Motion.Drawer), initialScale = 0.94f),
-        exit = fadeOut(tween(150, easing = Motion.EaseOut)) + scaleOut(tween(150, easing = Motion.EaseOut), targetScale = 0.97f),
+        enter = fadeIn(tween(160, easing = Motion.EaseOut)),
+        exit = fadeOut(tween(130, easing = Motion.EaseOut)),
         modifier = Modifier.fillMaxSize(),
     ) {
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)), contentAlignment = Alignment.Center) {
-            Row(
-                Modifier
-                    .width(912.dp)
-                    .height(500.dp)
-                    .consumeTaps()
-                    .settingsFrost(28.dp)
-                    .padding(start = 28.dp, end = 20.dp, top = 24.dp, bottom = 16.dp),
-            ) {
-                SetupSettings(candidates.isNotEmpty(), onStart, Modifier.width(480.dp).fillMaxHeight())
-                Spacer(Modifier.width(24.dp))
-                AllowedApps(candidates, Modifier.weight(1f).fillMaxHeight())
+        key(shown) {
+            var selectedApps by remember { mutableStateOf(Restricted.allowedFor(shown)) }
+            val allowed = if (Restricted.kind == shown) Restricted.allowed else selectedApps
+            Box(Modifier.fillMaxSize().consumeTaps()) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 23.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        GlyphIcon(if (shown == RestrictedKind.Kids) Glyph.Kids else Glyph.Elders,
+                            Color(HaloSettingsMaterial.accent), 25.dp)
+                        BasicText(stringResource(if (shown == RestrictedKind.Kids) R.string.settings_children else R.string.settings_elders),
+                            style = Type.LargeTitle)
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        SetupSettings(shown, allowed.isNotEmpty(), candidates.isNotEmpty(), { onStart(shown) },
+                            { onStartup(shown, it) }, dismiss, Modifier.weight(1.26f).fillMaxHeight())
+                        val desktopLocked = shown == RestrictedKind.Elders && Restricted.desktop.locked
+                        AllowedApps(candidates, allowed, desktopLocked, { key ->
+                            val next = if (key in allowed) allowed - key else allowed + key
+                            Restricted.chooseAllowedFor(shown, next)
+                            selectedApps = next
+                        }, Modifier.weight(1f).fillMaxHeight())
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SetupSettings(hasApps: Boolean, onStart: () -> Unit, modifier: Modifier) {
+private fun SetupSettings(
+    kind: RestrictedKind,
+    appsSelected: Boolean,
+    hasApps: Boolean,
+    onStart: () -> Unit,
+    onStartup: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier,
+) {
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         withFrameNanos { }
         runCatching { first.requestFocus() }
     }
     var note by remember { mutableStateOf<String?>(null) }
-    val kids = Restricted.kind == RestrictedKind.Kids
+    val kids = kind == RestrictedKind.Kids
+    var block by remember { mutableStateOf(Restricted.blockOthersFor(kind)) }
     val rules = Restricted.rules
     val guard = HomeGuardService.isRunning
     val context = LocalContext.current
     Column(modifier.verticalScroll(rememberScrollState())) {
-        BasicText(stringResource(R.string.kids_title), style = Type.LargeTitle)
-        BasicText(stringResource(R.string.kids_hint), style = Type.Callout, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
-        Column(Modifier.fillMaxWidth().smoothBackground(Color.White.copy(alpha = 0.05f), 16.dp)) {
-            val kindHint = stringResource(if (kids) R.string.kids_kind_kids_hint else R.string.kids_kind_elders_hint)
-            SetupRow(R.string.kids_kind, kindHint, { note = it }, first = true) {
-                // Each starts from what suits it: children have other apps kept away, older people
-                // are let through (a firmware app opened by its own key is not a mistake there).
-                SmallChip(stringResource(R.string.kids_kind_kids), kids, first) {
-                    if (!kids) { Restricted.chooseKind(RestrictedKind.Kids); Restricted.chooseBlockOthers(true) }
+        val hint = if (kids) R.string.kids_kind_kids_hint else R.string.kids_kind_elders_hint
+        BasicText(stringResource(hint), style = Type.Callout, modifier = Modifier.padding(start = 6.dp, bottom = 12.dp))
+        Column(Modifier.fillMaxWidth().smoothBackground(Color(HaloSettingsMaterial.surface), 14.dp)) {
+            val desktop = Restricted.desktop
+            if (!kids) SetupRow(R.string.elder_lock_desktop, stringResource(R.string.elder_lock_hint), { note = it }, first = true) {
+                SmallChip(stringResource(R.string.st_off), !desktop.locked) { Restricted.chooseDesktop(desktop.copy(locked = false)) }
+                SmallChip(stringResource(R.string.st_on), desktop.locked) { Restricted.chooseDesktop(desktop.copy(locked = true)) }
+            }
+            if (kids || !desktop.locked) {
+                SetupRow(if (kids) R.string.kids_dock_count else R.string.family_dock_columns, null, { note = it }, first = kids) {
+                    FamilyDesktop.COLUMNS.forEach { count ->
+                        SmallChip(count.toString(), desktop.columns(!kids) == count) {
+                            Restricted.chooseDesktop(desktop.withColumns(!kids, count))
+                        }
+                    }
                 }
-                SmallChip(stringResource(R.string.kids_kind_elders), !kids) {
-                    if (kids) { Restricted.chooseKind(RestrictedKind.Elders); Restricted.chooseBlockOthers(false) }
+                if (!kids) SetupRow(R.string.elder_wallpaper, null, { note = it }) {
+                    SmallChip(stringResource(R.string.elder_follow_app), desktop.followApp) {
+                        Restricted.chooseDesktop(desktop.copy(followApp = true))
+                    }
+                    SmallChip(stringResource(R.string.elder_main_wallpaper), !desktop.followApp) {
+                        Restricted.chooseDesktop(desktop.copy(followApp = false))
+                    }
                 }
             }
-            if (kids) SetupRow(R.string.kids_block, stringResource(if (guard) R.string.kids_block_hint else R.string.kids_block_no_guard), { note = it }) {
-                SmallChip(stringResource(R.string.kids_block_on), Restricted.blockOthers) { Restricted.chooseBlockOthers(true) }
-                SmallChip(stringResource(R.string.kids_block_off), !Restricted.blockOthers) { Restricted.chooseBlockOthers(false) }
+            if (kids) SetupRow(R.string.kids_block, stringResource(if (guard) R.string.kids_block_hint else R.string.kids_block_no_guard), { note = it }, first = true) {
+                SmallChip(stringResource(R.string.kids_block_on), block, first) {
+                    Restricted.chooseBlockOthers(true, kind)
+                    block = true
+                }
+                SmallChip(stringResource(R.string.kids_block_off), !block) {
+                    Restricted.chooseBlockOthers(false, kind)
+                    block = false
+                }
             }
             val minutesHint = stringResource(R.string.kids_minutes_hint)
             if (kids) SetupRow(R.string.kids_weekday, minutesHint, { note = it }) {
@@ -191,94 +246,162 @@ private fun SetupSettings(hasApps: Boolean, onStart: () -> Unit, modifier: Modif
                     customKidsTime(context, context.getString(R.string.kids_latest), rules.endMinute, true) { value -> val next = rules.copy(endMinute = value); Restricted.chooseRules(if (next.valid) next else next.copy(startMinute = KidsTime.DEFAULT_START.coerceAtMost(value - 1))); KidsWatch.poke() }
                 }
             }
-            if (kids) BasicText(stringResource(R.string.quiz_settings), style = Type.Headline, modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp))
-            SetupRow(if (kids) R.string.quiz_interval else R.string.elder_reminder, null, { note = it }) {
+            val intervalLabel = when {
+                !kids -> R.string.elder_reminder
+                rules.breakRequiresQuiz -> R.string.quiz_interval
+                else -> R.string.family_session_minutes
+            }
+            if (kids) SetupRow(R.string.family_session_action, null, { note = it }) {
+                SmallChip(stringResource(R.string.family_session_quiz), rules.breakRequiresQuiz) {
+                    quizRenewalPicker(context, Restricted.rules.quizDailyLimit) { limit ->
+                        Restricted.chooseRules(Restricted.rules.copy(breakRequiresQuiz = true, quizDailyLimit = limit))
+                        KidsWatch.poke()
+                    }.applySettingsFrost()
+                }
+                SmallChip(stringResource(R.string.family_session_rest), !rules.breakRequiresQuiz) {
+                    Restricted.chooseRules(Restricted.rules.copy(breakRequiresQuiz = false))
+                    KidsWatch.poke()
+                }
+            }
+            if (kids && rules.breakRequiresQuiz) SetupRow(R.string.quiz_daily_limit, null, { note = it }) {
+                SmallChip(quizRenewalLabel(context, rules.quizDailyLimit) + "  ›", false) {
+                    quizRenewalPicker(context, Restricted.rules.quizDailyLimit) { limit ->
+                        Restricted.chooseRules(Restricted.rules.copy(quizDailyLimit = limit))
+                        KidsWatch.poke()
+                    }.applySettingsFrost()
+                }
+            }
+            SetupRow(intervalLabel, null, { note = it }, wideLabel = intervalLabel == R.string.quiz_interval) {
                 val currentInterval = if (kids) rules.breakEvery else Restricted.elderReminderMinutes
-                BREAKS.forEach { m ->
-                    SmallChip(if (m == 0) stringResource(R.string.st_off) else m.toString(), currentInterval == m) {
+                BREAKS.forEachIndexed { index, m ->
+                    SmallChip(if (m == 0) stringResource(R.string.st_off) else m.toString(), currentInterval == m, first.takeIf { !kids && index == 0 }) {
                         if (kids) Restricted.chooseRules(rules.copy(breakEvery = m)) else Restricted.chooseElderReminder(m)
                         KidsWatch.poke()
                     }
                 }
                 SmallChip(stringResource(R.string.halo_kids_custom), currentInterval !in BREAKS) {
-                    customKidsTime(context, context.getString(if (kids) R.string.quiz_interval else R.string.elder_reminder), currentInterval, false) { value ->
+                    customKidsTime(context, context.getString(intervalLabel), currentInterval, false) { value ->
                         if (kids) Restricted.chooseRules(rules.copy(breakEvery = value)) else Restricted.chooseElderReminder(value)
                         KidsWatch.poke()
                     }
                 }
             }
-            if (kids) SetupRow(R.string.quiz_reward_max, null, { note = it }) {
-                listOf(5, 10, 20).forEach { m -> SmallChip(m.toString(), Restricted.quizRewardMax == m) { Restricted.chooseQuizRewardMax(m) } }
-                SmallChip(stringResource(R.string.halo_kids_custom), Restricted.quizRewardMax !in listOf(5, 10, 20)) {
-                    customKidsTime(context, context.getString(R.string.quiz_reward_max), Restricted.quizRewardMax, false) { Restricted.chooseQuizRewardMax(it) }
+            if (kids && !rules.breakRequiresQuiz) SetupRow(R.string.family_rest_minutes, null, { note = it }) {
+                val restChoices = listOf(0, 5, 10, 15, 30)
+                for (minutes in restChoices) {
+                    SmallChip(if (minutes == 0) stringResource(R.string.st_off) else minutes.toString(), rules.breakMinutes == minutes) {
+                        Restricted.chooseRules(Restricted.rules.copy(breakMinutes = minutes))
+                        KidsWatch.poke()
+                    }
+                }
+                SmallChip(stringResource(R.string.halo_kids_custom), rules.breakMinutes !in restChoices) {
+                    customKidsTime(context, context.getString(R.string.family_rest_minutes), rules.breakMinutes, false, maxMinutes = 120) { minutes ->
+                        Restricted.chooseRules(Restricted.rules.copy(breakMinutes = minutes))
+                        KidsWatch.poke()
+                    }
                 }
             }
-            if (kids) {
-                listOf(listOf(0 to R.string.quiz_stage_any, 1 to R.string.quiz_stage_preschool, 2 to R.string.quiz_stage_12),
-                    listOf(3 to R.string.quiz_stage_34, 4 to R.string.quiz_stage_56)).forEach { options ->
-                    SetupRow(R.string.quiz_stage, null, { note = it }) {
-                        options.forEach { (value, label) -> SmallChip(stringResource(label), Restricted.quizStage == value) { Restricted.chooseQuizStage(value) } }
+            if (kids && rules.breakRequiresQuiz) SetupRow(R.string.quiz_reward_max, null, { note = it }, wideLabel = true) {
+                listOf(5, 10, 20).forEach { m -> SmallChip(m.toString(), Restricted.quizRewardMax == m) { Restricted.chooseQuizRewardMax(m) } }
+                SmallChip(stringResource(R.string.halo_kids_custom), Restricted.quizRewardMax !in listOf(5, 10, 20)) {
+                    customKidsTime(context, context.getString(R.string.quiz_reward_max), Restricted.quizRewardMax, false, maxMinutes = 120) { Restricted.chooseQuizRewardMax(it) }
+                }
+            }
+            if (kids && rules.breakRequiresQuiz) {
+                SetupRow(R.string.quiz_stage, null, { note = it }) {
+                    SmallChip(stringResource(QuizOptions.stageLabel(Restricted.quizStage)) + "  ›", false) {
+                        quizOptionPicker(context, R.string.quiz_stage, QuizOptions.stages, Restricted.quizStage,
+                            Restricted::chooseQuizStage).applySettingsFrost()
                     }
                 }
-                listOf(listOf(0 to R.string.quiz_subject_all, 1 to R.string.quiz_subject_math),
-                    listOf(2 to R.string.quiz_subject_english, 3 to R.string.quiz_subject_poetry)).forEach { options ->
-                    SetupRow(R.string.quiz_subject, null, { note = it }) {
-                        options.forEach { (value, label) -> SmallChip(stringResource(label), Restricted.quizSubject == value) { Restricted.chooseQuizSubject(value) } }
+                SetupRow(R.string.quiz_subject, null, { note = it }) {
+                    SmallChip(stringResource(QuizOptions.subjectLabel(Restricted.quizSubject)) + "  ›", false) {
+                        quizOptionPicker(context, R.string.quiz_subject, QuizOptions.subjects, Restricted.quizSubject,
+                            Restricted::chooseQuizSubject).applySettingsFrost()
                     }
                 }
+                BasicText(stringResource(R.string.parent_quiz_hint), modifier = Modifier.padding(8.dp),
+                    style = Type.Caption.copy(color = Palette.SecondaryLabel))
             }
         }
         Box(Modifier.height(38.dp).padding(start = 16.dp, top = 7.dp)) {
             note?.let { BasicText(it, style = Type.Caption.copy(color = Palette.TertiaryLabel), maxLines = 2, overflow = TextOverflow.Ellipsis) }
         }
         val start = stringResource(if (kids) R.string.kids_start_kids else R.string.kids_start_elders)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            WideButton(start, Glyph.Kids, onClick = { if (Restricted.allowed.isNotEmpty()) onStart() })
-            Spacer(Modifier.width(14.dp))
-            if (Restricted.allowed.isEmpty()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ModeAction(start, Modifier.weight(1f)) { if (appsSelected) onStart() }
+            if (!appsSelected) {
                 BasicText(
                     stringResource(if (hasApps) R.string.kids_pick_first else R.string.kids_loading),
-                    style = Type.Caption.copy(color = Palette.Orange), maxLines = 2,
+                    modifier = Modifier.weight(1f), style = Type.Caption.copy(color = Palette.Orange), maxLines = 2,
                 )
-            } else if (Restricted.enabled) {
-                WideButton(stringResource(R.string.kids_turn_off), null, onClick = { Restricted.chooseEnabled(false); KidsWatch.poke() })
+            } else if (Restricted.enabled && Restricted.kind == kind) {
+                ModeAction(stringResource(R.string.kids_turn_off), Modifier.weight(1f)) { Restricted.chooseEnabled(false); KidsWatch.poke() }
+            }
+            val auto = Restricted.startupKind == kind
+            ModeAction(stringResource(R.string.family_startup), Modifier.weight(1.2f), checked = auto) {
+                if (!auto && !appsSelected) note = context.getString(R.string.kids_pick_first)
+                else onStartup(!auto)
             }
         }
+        ModeAction(stringResource(android.R.string.cancel), Modifier.padding(top = 10.dp), onClick = onDismiss)
         Spacer(Modifier.height(12.dp))
     }
 }
 
-/** A setting's row: its name, then its chips. */
 @Composable
-private fun SetupRow(label: Int, hint: String?, note: (String?) -> Unit, first: Boolean = false, chips: @Composable () -> Unit) {
+private fun ModeAction(label: String, modifier: Modifier, checked: Boolean? = null, onClick: () -> Unit) {
+    Pressable(onClick = onClick, modifier = modifier, focusedScale = 1f, animateScale = false,
+        label = checked?.let { label + " · " + stringResource(if (it) R.string.st_on else R.string.st_off) }) { state ->
+        val ink = Color(HaloSettingsMaterial.light)
+        val shape = RoundedCornerShape(11.dp)
+        Row(Modifier.fillMaxWidth().background(Color(if (state.focused) HaloSettingsMaterial.focus else HaloSettingsMaterial.chip), shape)
+            .border(if (state.focused) 2.dp else 1.dp, Color(if (state.focused) HaloSettingsMaterial.accent else HaloSettingsMaterial.divider), shape)
+            .heightIn(min = 40.dp).padding(8.dp), horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically) {
+            if (checked != null) {
+                Box(Modifier.size(14.dp).border(1.dp, ink, RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
+                    if (checked) GlyphIcon(Glyph.Check, ink, 12.dp)
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+            BasicText(label, style = Type.Callout.copy(color = ink, textAlign = TextAlign.Center), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** A setting's row: its name, then its chips. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SetupRow(
+    label: Int, hint: String?, note: (String?) -> Unit, first: Boolean = false,
+    wideLabel: Boolean = false, chips: @Composable () -> Unit,
+) {
     if (!first) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(1.dp).background(Palette.Hairline))
     Row(
         Modifier
             .fillMaxWidth()
-            .height(52.dp)
-            .padding(start = 16.dp, end = 8.dp)
+            .heightIn(min = 52.dp)
+            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
             .onFocusChanged { if (it.hasFocus) note(hint) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BasicText(stringResource(label), style = Type.Body, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { chips() }
+        BasicText(stringResource(label), style = Type.Body, modifier = Modifier.fillMaxWidth(if (wideLabel) 0.41f else 0.31f).padding(end = 7.dp),
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        FlowRow(Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) { chips() }
     }
 }
 
 @Composable
 private fun SmallChip(label: String, on: Boolean, focusRequester: FocusRequester? = null, onClick: () -> Unit) {
-    Pressable(onClick = onClick, focusRequester = focusRequester, focusedScale = 1.06f) { state ->
-        val bg by animateColorAsState(
-            when {
-                state.focused -> Palette.Focus
-                on -> Palette.FillStrong
-                else -> Palette.Fill
-            },
-            tween(140, easing = Motion.EaseOut), label = "kids-chip",
-        )
-        val fg = if (state.focused) Palette.OnFocus else Palette.Label
+    Pressable(onClick = onClick, focusRequester = focusRequester, focusedScale = 1f, animateScale = false) { state ->
+        val bg = Color(if (state.focused) HaloSettingsMaterial.focus else if (on) HaloSettingsMaterial.selected else HaloSettingsMaterial.chip)
+        val fg = Color(HaloSettingsMaterial.light)
+        val shape = RoundedCornerShape(50)
         Row(
-            Modifier.clip(RoundedCornerShape(50)).drawBehind { drawRect(bg) }.height(36.dp).padding(horizontal = 12.dp),
+            Modifier.background(bg, shape).then(if (state.focused) Modifier.border(2.dp, Color(HaloSettingsMaterial.accent), shape) else Modifier)
+                .height(33.dp).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -306,9 +429,8 @@ private fun WideButton(label: String, glyph: Glyph?, focusRequester: FocusReques
 
 /** Every tile the mode can show; picking one puts it at the end of the mode's Home. */
 @Composable
-private fun AllowedApps(candidates: List<AppEntry>, modifier: Modifier) {
-    val allowed = Restricted.allowed
-    Column(modifier) {
+private fun AllowedApps(candidates: List<AppEntry>, allowed: List<String>, locked: Boolean, toggle: (String) -> Unit, modifier: Modifier) {
+    Column(modifier.smoothBackground(Color(HaloSettingsMaterial.surface), 14.dp).padding(12.dp)) {
         BasicText(stringResource(R.string.kids_apps, allowed.size), style = Type.Headline)
         // An input picked lets the others through too: one player plays them all (TCL com.tcl.tv,
         // Xiaomi's tvplayer), and which input it shows is not reliably readable (TCL's
@@ -327,13 +449,13 @@ private fun AllowedApps(candidates: List<AppEntry>, modifier: Modifier) {
                 .padding(horizontal = 6.dp, vertical = 6.dp),
         ) {
             candidates.chunked(3).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                     row.forEach { app ->
                         val index = allowed.indexOf(app.key)
-                        Pressable(onClick = { Restricted.toggleAllowed(app.key) }, focusedScale = 1.08f) { state ->
+                        Pressable(onClick = { if (!locked) toggle(app.key) }, modifier = Modifier.weight(1f), focusedScale = 1.02f) { state ->
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Box {
-                                    MiniTile(app, state.focused, Modifier.size(112.dp, 63.dp))
+                                    MiniTile(app, state.focused, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
                                     if (index >= 0) {
                                         // The place it takes on the mode's Home.
                                         Box(
@@ -350,11 +472,12 @@ private fun AllowedApps(candidates: List<AppEntry>, modifier: Modifier) {
                                 BasicText(
                                     app.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     style = Type.Caption.copy(color = if (state.focused || index >= 0) Palette.Label else Palette.SecondaryLabel),
-                                    modifier = Modifier.width(112.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                         }
                     }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -424,8 +547,14 @@ fun KidsLockScreen(lock: KidsLock?, pinOpen: Boolean, onParent: (onRight: () -> 
                 GlyphIcon(if (current is KidsLock.Break) Glyph.Sun else Glyph.Moon, Palette.Label, 44.dp)
                 Spacer(Modifier.height(18.dp))
                 val (title, sub) = when (current) {
-                    KidsLock.DayUsed -> stringResource(R.string.kids_lock_day) to
-                        stringResource(R.string.kids_lock_day_sub, durationText(Restricted.usage.usedMs))
+                    KidsLock.DayUsed -> {
+                        val used = stringResource(R.string.kids_lock_day_sub, durationText(Restricted.usage.usedMs))
+                        val cap = Restricted.rules.quizLimitSpent(Restricted.usage.quizRenewalsUsed)
+                        stringResource(R.string.kids_lock_day) to
+                            if (cap) "$used\n${stringResource(R.string.quiz_daily_limit_used)}" else used
+                    }
+                    KidsLock.QuizLimit -> stringResource(R.string.quiz_daily_limit_used) to
+                        stringResource(R.string.quiz_daily_limit_parent)
                     KidsLock.Late -> stringResource(R.string.kids_lock_late) to
                         stringResource(R.string.kids_lock_late_sub, KidsTime.clock(Restricted.rules.startMinute), KidsTime.clock(Restricted.rules.endMinute))
                     is KidsLock.Break -> {

@@ -2,6 +2,7 @@ package app.orchard.tv.system
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.provider.Settings
 import java.io.File
 
@@ -16,6 +17,15 @@ import java.io.File
 object CoocaaHome {
     const val SAVED_HOMEPAGE = "aerial_coocaa_homepage"
     const val SAVED_MODEL = "aerial_coocaa_model"
+
+    // The physical Home key on 85A5F Mini can start this screen even when Android resolves
+    // HOME to HaloTV (#78). Other screens of the same package can be opened deliberately.
+    fun officeHomepage(context: Context): ComponentName? {
+        val home = ComponentName("com.skyworth.officehomepage", "com.skyworth.officehomepage.view.HomepageActivity")
+        val info = runCatching { context.packageManager.getActivityInfo(home, 0) }.getOrNull() ?: return null
+        val firmwareFlags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+        return home.takeIf { info.isEnabled && info.applicationInfo.flags and firmwareFlags != 0 }
+    }
 
     /**
      * The firmware's own launcher, or null where there is none Aerial can name: DEFAULT_HOMEPAGE

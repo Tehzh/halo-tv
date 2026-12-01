@@ -22,8 +22,8 @@ android {
         // Android 4.0.
         minSdk = 14
         targetSdk = 34
-        versionCode = 125
-        versionName = "3.5.2"
+        versionCode = 160
+        versionName = "4.0"
         buildConfigField("String", "HALO_CERT", "\"ed28a19770dac5f926e7adf27224f05dd07d1a6dd54af89fc663bbcf102c41dd\"")
         buildConfigField("String", "HALO_EDITION", "\"lite\"")
         manifestPlaceholders["haloUpdateVariant"] = "lite"
@@ -88,7 +88,8 @@ val copyLiteAssets by tasks.registering(Sync::class) {
     from(rootProject.file("app/src/main/res/font/inter.ttf"))
     from(rootProject.file("app/src/main/res/font/outfit.ttf"))
     from(rootProject.file("app/src/main/assets/cities-cn.tsv"))
-    from(rootProject.file("app/src/main/assets/welcome")) { into("welcome") }
+    from(rootProject.file("app/src/main/assets/flip-clock-digits.png"))
+    from(rootProject.file("app/src/main/assets/support")) { into("support") }
     // Per-model corrections, read by DeviceProfile (MitvPanel and Brightness ask it).
     from(rootProject.file("app/src/main/assets/devices.json"))
     // The phone page, the full app's own.
@@ -98,30 +99,57 @@ val copyLiteAssets by tasks.registering(Sync::class) {
 val sharedSources = layout.buildDirectory.dir("generated/shared")
 val copySources by tasks.registering(Sync::class) {
     from(rootProject.file("app/src/main/java/app/orchard/tv/settings/DockSize.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/settings/ParentPin.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/settings/FamilyClocks.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/PhoneAccess.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/DailyImage.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/update/UpdateWindow.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/update/LegacyInstallerFile.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/update/ReleaseIdentity.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/feedback/GithubFeedback.kt"))
-    from(rootProject.file("app/src/main/java/app/orchard/tv/feedback/FeedbackView.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/feedback/SupportView.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/feedback/WeChatAppreciation.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/announcements/AnnouncementPolicy.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/announcements/AnnouncementFeed.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/announcements/Announcements.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/guard/QuizMediaPause.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/settings/QuizRenewals.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/settings/UiSounds.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/ui/home/QuizRenewalPicker.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/ui/home/QuizBank.kt"))
-    from(rootProject.file("app/src/main/java/app/orchard/tv/ui/home/HaloWelcomeView.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/ui/home/QuizOptions.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/ui/home/QuizTopics.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/ui/home/ParentQuizStore.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/ui/home/LegacyFlipClockDigits.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/PhoneOnlineLibrary.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/OnlineWallpaperRequests.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/ui/components/HaloSettingsMaterial.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/ui/components/GreetingEditor.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/ui/theme/GlyphPaths.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/apps/TileRecipes.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/apps/WideIconPlate.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/weather/Cities.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/weather/ForecastRequest.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/weather/WeatherCache.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/apps/LayoutStore.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/apps/AppNames.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/apps/CustomIcons.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/apps/TileBitmap.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/ScreensaverVideos.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/LocalSaverSelection.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/BoxBlur.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/ImageSampling.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/AtomicFileWrite.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/DesktopAvatar.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/WallpaperBitmapSize.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/PhoneDestination.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/settings/FamilyDesktop.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/DesktopText.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/wallpaper/DesktopEdits.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/system/MitvPanel.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/system/BackgroundMemory.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/system/DeviceProfile.kt"))
+    from(rootProject.file("app/src/main/java/app/orchard/tv/system/DirectionalKeyFilter.kt"))
     from(rootProject.file("app/src/main/java/app/orchard/tv/system/OutputDevice.kt"))
     into(sharedSources.map { it.dir("app/orchard/tv/lite") })
     // Into Lite's package; Compose's state and AndroidX's prefs.edit {} come from Lite's Shims.kt.
@@ -145,15 +173,22 @@ android.sourceSets["main"].java.srcDir(sharedSources)
 val sharedRes = layout.buildDirectory.dir("generated/sharedRes")
 val copyStrings by tasks.registering(Sync::class) {
     from(rootProject.file("app/src/main/res")) {
-        include("values*/strings.xml", "values*/quiz_options.xml", "values*/halo_update_media.xml", "values*/halo_announcements.xml", "values*/halo_feedback.xml", "values*/halo_welcome.xml")
+        include("values*/strings.xml", "values*/quiz_options.xml", "values*/halo_update_media.xml", "values*/halo_announcements.xml", "values*/halo_support.xml", "values*/settings_profile.xml")
         rename("strings.xml", "app_strings.xml")
     }
     into(sharedRes)
     // Lite keeps its own name.
     filter { line -> if (line.contains("name=\"app_name\"") || line.contains("name=\"aerial_library")) "" else line }
 }
-android.sourceSets["main"].res.srcDir(sharedRes)
-tasks.named("preBuild") { dependsOn(copyLiteAssets, copySources, copyStrings) }
+val sharedSounds = layout.buildDirectory.dir("generated/sharedSounds")
+val copySounds by tasks.registering(Sync::class) {
+    from(rootProject.file("app/src/main/res")) {
+        include("raw/ui_*.wav", "raw/soft_*.wav", "raw/wood_*.wav", "raw/pop_*.wav", "raw/bell_*.wav")
+    }
+    into(sharedSounds)
+}
+android.sourceSets["main"].res.srcDirs(sharedRes, sharedSounds)
+tasks.named("preBuild") { dependsOn(copyLiteAssets, copySources, copyStrings, copySounds) }
 
 dependencies {
     // The phone page's server and its QR code. ZXing 3.3.0, the last before it used

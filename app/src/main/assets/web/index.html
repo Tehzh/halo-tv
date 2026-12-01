@@ -289,32 +289,119 @@
 body{background:var(--bg);color:var(--label);font:15px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;padding:0;margin:0}
 main{max-width:480px;width:100%;margin:0 auto;padding:18px 24px 28px;min-height:100vh}
 nav{display:none!important}header.halo-header{display:flex;align-items:center;gap:12px;padding:0;margin:0 0 22px;min-height:46px;position:relative}
-.halo-header.home{align-items:flex-start;margin-bottom:18px}.halo-heading{min-width:0;flex:1}.halo-header h1{font-size:23px;font-weight:750;line-height:1.28;letter-spacing:-.7px;margin:0;color:#14253e}.halo-header.home h1{font-size:30px;font-weight:780;letter-spacing:-1.2px}.halo-header p.halo-subtitle{margin:0;font-size:13px;line-height:1.45;color:#7d8799;font-weight:550}
-.halo-connected{font-size:12px;color:#225f3b;background:#dbf1e3;border-radius:30px;padding:6px 10px;white-space:nowrap;margin-top:3px;font-weight:650}.halo-connected.offline{background:#f8e8e5;color:#9e4b3c}
+.halo-header h1{font-size:23px;font-weight:750;line-height:1.28;letter-spacing:-.7px;margin:0;color:#14253e}
 .halo-back{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border:0;border-radius:50%;background:#e5ebf8;cursor:pointer;padding:8px;flex-shrink:0}.halo-back>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .halo-icon{display:block;width:24px;height:24px;object-fit:contain;flex-shrink:0;filter:invert(43%) sepia(79%) saturate(1197%) hue-rotate(213deg) brightness(105%) contrast(103%)}
-.halo-section-heading{display:flex;align-items:center;justify-content:space-between;margin:0 0 10px}.halo-section-heading h2{font-size:20px;color:#172840;margin:0;font-weight:750}.halo-adjust{border:0;background:#e3ecff;border-radius:24px;color:#2778ed;display:flex;align-items:center;gap:3px;padding:5px 10px;min-height:32px;font-weight:650;font-size:13px;cursor:pointer}.halo-adjust .halo-icon{width:15px;height:15px}
-.halo-tv-preview{display:block;width:100%;aspect-ratio:16/9;overflow:hidden;border:0;padding:0;border-radius:15px;background:#e0e7f2;cursor:pointer;position:relative}.halo-tv-preview img{display:block;width:100%;height:100%;object-fit:contain}.halo-preview-note{font-size:11px;color:#7f8b9d;margin:5px 0 0;line-height:1.45}
-.halo-upload-main{margin:10px 0 0;display:flex;align-items:center;justify-content:center;gap:9px;width:100%;height:44px;border-radius:15px;border:0;background:#287dff;color:white;font-size:16px;font-weight:650;cursor:pointer}.halo-upload-main .halo-icon{width:24px;height:24px;filter:brightness(0) invert(1)}
-.halo-home-uploads{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin:10px 0 0}
-.halo-home-uploads .halo-upload-main{margin:0;min-height:46px;height:auto;padding:7px 6px;gap:6px;font-size:15px;line-height:1.2}
-.halo-home-uploads .halo-icon{width:18px;height:18px;flex:none}
-.halo-home-uploads .halo-upload-apk{background:#e2eaff;color:#174ba9}
-.halo-home-uploads .halo-upload-apk .halo-icon{filter:none}
+main.halo-home, main.halo-support-page {
+  --screen-height: 100vh;
+  --page-edge: clamp(8px, 2vh, 18px);
+  display: flex; flex-direction: column; min-height: var(--screen-height);
+  padding: max(var(--page-edge), env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+           max(var(--page-edge), env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+@supports (height: 100dvh) {
+  main.halo-home, main.halo-support-page { --screen-height: 100dvh; }
+}
+main.halo-home { display: grid; height: var(--screen-height); grid-template-rows: minmax(min-content, 1fr) auto; }
+.halo-home [data-tab=dashboard] {
+  display: grid; grid-template-rows: minmax(min-content, 1fr) auto auto minmax(min-content, .57fr);
+  gap: clamp(6px, 1.4vh, 12px);
+}
+.halo-home-preview {
+  display: grid; grid-template-rows: auto minmax(64px, 1fr) auto auto;
+  padding: clamp(8px, 1.8vh, 15px) 8px; border-radius: 18px; background: var(--card);
+}
+.halo-home-brand {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+  margin: 0 5px clamp(6px, 1.5vh, 12px); padding: 0;
+}
+.halo-home-brand h1 {
+  margin: 0; font-size: 31px; font-weight: 780; line-height: 1.07; letter-spacing: -1.2px;
+}
+.halo-home-brand .halo-subtitle {
+  margin: 2px 0 0; font-size: 13px; line-height: 1.3; color: #67768b; font-weight: 550;
+}
+.halo-connected {
+  display: inline-flex; align-items: center; gap: 5px; flex: none; padding: 5px 9px 3px;
+  color: #225f3b; background: #dbf1e3; border-radius: 30px;
+  font-size: 13px; line-height: 1.2; font-weight: 650; white-space: nowrap;
+}
+.halo-connected::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%; background: #278349;
+}
+.halo-connected.offline { background: #f8e8e5; color: #9e4b3c; }
+.halo-connected.offline::before { background: currentColor; }
+.halo-preview-title {
+  margin: 7px 0 0; color: var(--label); font-size: 18px; font-weight: 720; line-height: 1.3; text-align: center;
+}
+.halo-preview-area { position: relative; }
+.halo-tv-preview {
+  position: absolute; inset: 0; display: block; height: 100%; width: auto; aspect-ratio: 16 / 9;
+  max-width: 100%; max-height: calc((min(100vw, 480px) - 40px) * 9 / 16);
+  margin: auto; padding: 0; overflow: hidden;
+  border: 0; border-radius: 12px; background: #e0e7f2; cursor: pointer;
+}
+.halo-tv-preview img { display: block; width: 100%; height: 100%; object-fit: contain; }
+@supports (width: 1cqw) {
+  .halo-preview-area { container-type: size; }
+  .halo-tv-preview {
+    width: min(100cqw, calc(100cqh * 16 / 9)); height: min(100cqh, calc(100cqw * 9 / 16));
+    max-height: none;
+  }
+}
+.halo-preview-state {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: max-content; max-width: 94%; padding: 3px 8px; border-radius: 8px;
+  background: #ecf0f8; color: #47556a; font-size: 13px;
+}
+.halo-preview-note { margin: 4px 3px 0; color: #57667c; font-size: 12px; line-height: 1.4; text-align: center; }
+.halo-home-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.halo-home-action {
+  display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 7px 8px;
+  border: 0; border-radius: 12px; background: #e2eaff; color: #174ba9; font: inherit;
+  font-size: 15px; font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; cursor: pointer;
+}
+.halo-home-action .halo-icon { width: 19px; height: 19px; }
+.halo-home-action[data-page=upload] { color: white; background: #2066d7; }
+.halo-home-action[data-page=upload] .halo-icon { filter: brightness(0) invert(1); }
+.halo-home-action[data-page=donate] { color: #795025; background: #f4ebdf; }
+.halo-home-action[data-page=diagnostics] { color: #215b59; background: #e0efeb; }
+.halo-home-action[data-page=diagnostics] .halo-icon { filter: invert(34%) sepia(24%) saturate(684%) hue-rotate(128deg); }
 .halo-apk-card form{display:grid;gap:14px;margin-top:16px}
 .halo-apk-card input[type=file]{width:100%;min-width:0;min-height:44px;font-size:16px}
 .halo-apk-card input[type=file]::file-selector-button{min-height:54px;padding:0 18px;margin-right:10px;border:0;border-radius:12px;background:#e8eefb;color:#294c72;font:inherit;font-weight:600}
 .halo-apk-card input[type=file]::-webkit-file-upload-button{min-height:54px;padding:0 18px;margin-right:10px;border:0;border-radius:12px;background:#e8eefb;color:#294c72;font:inherit;font-weight:600}
 .halo-apk-card button.halo-action{width:100%;min-height:54px;font-size:16px}
 .halo-apk-card button:disabled{opacity:.55}
-@media(max-width:360px){.halo-home-uploads .halo-upload-main{font-size:13px;gap:4px}.halo-home-uploads .halo-icon{width:16px;height:16px}}
 .halo-section-label{font-size:17px;color:#14253e;margin:16px 4px 8px;font-weight:720}.halo-group{border:0;border-radius:16px;overflow:hidden;background:#fff;margin:0 0 10px;padding:0 9px;box-shadow:none}
 .halo-route{appearance:none;width:100%;min-height:52px;display:flex;align-items:center;gap:12px;background:transparent;border:0;border-bottom:1px solid #e8ebf3;text-align:left;padding:8px 8px;color:#17243c;cursor:pointer;font:inherit}.halo-route:last-child{border-bottom:0}.halo-route-text{flex:1;min-width:0}.halo-route-text b{font-size:15.5px;line-height:1.35;font-weight:680;display:block}.halo-route-text small{font-size:12px;line-height:1.35;color:#7d8697;display:block;margin-top:1px}.halo-route>.halo-icon{width:23px;height:23px}.halo-route .halo-chevron{width:15px;height:15px;filter:invert(53%) sepia(11%) saturate(727%) hue-rotate(181deg) brightness(88%) contrast(86%)}
-[data-tab=dashboard] .halo-group:last-child .halo-route>.halo-icon:first-child,.halo-donation>.halo-icon{filter:invert(59%) sepia(28%) saturate(808%) hue-rotate(347deg) brightness(90%) contrast(87%)}
+.halo-home-action[data-page=donate] .halo-icon,.halo-donation-title .halo-icon{filter:invert(41%) sepia(40%) saturate(686%) hue-rotate(350deg) brightness(86%)}
+.halo-home .halo-section-label { margin: 1px 3px 0; line-height: 1.4; }
+.halo-home-settings {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px;
+  margin: 0; padding: 0; overflow: visible; border-radius: 0; background: transparent;
+}
+.halo-home-settings .halo-route { min-height: 56px; gap: 7px; padding: 8px 10px; border: 0; border-radius: 12px; background: var(--card); }
+.halo-home-settings .halo-route-text { overflow-wrap: anywhere; }
+.halo-home-settings .halo-route-text small { color: #637186; }
+.halo-home-settings .halo-route > .halo-icon:first-child { width: 20px; height: 20px; }
+.halo-home-settings .halo-route:not(:last-child) .halo-chevron { display: none; }
+.halo-home-settings .halo-route:last-child { grid-column: 1 / -1; min-height: 46px; }
+.halo-home-settings .halo-route:last-child .halo-route-text { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
+.halo-home .halo-footer { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 12px; margin-top: clamp(7px, 2vh, 18px); }
 .halo-footer{margin:16px 0 0;font-size:11.5px;line-height:1.6;text-align:center;color:#8992a4;overflow-wrap:anywhere}
 .halo-card,.list{border:0;background:#fff;box-shadow:none;border-radius:17px;padding:0 16px;margin-bottom:16px;overflow:hidden}.halo-card h2{margin:0;padding:16px 0 8px;font-size:17px;font-weight:700;color:#17243c}.halo-card p{color:#778397;font-size:13px;line-height:1.75;margin:12px 0}.halo-card a{color:#2c73d0;overflow-wrap:anywhere}.halo-card:empty{display:none}
 .halo-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:57px;padding:12px 0;border-bottom:1px solid #edf0f6}.halo-row:last-child{border-bottom:0}.halo-row>span{font-size:14px;line-height:1.5;font-weight:520;flex:1;min-width:0;color:#26364e}
+.halo-quiz-limit-row{width:100%;border:0;border-bottom:1px solid #edf0f6;background:none;text-align:start;cursor:pointer}
+.halo-quiz-limit-row>span:last-child{flex:0 0 auto;color:#416699}
+.halo-quiz-limit-dialog{position:fixed;inset:0;margin:auto;width:min(360px,calc(100% - 32px));border:0;border-radius:16px;padding:20px;color:#17243c;background:#f3f5fc;box-shadow:0 10px 40px #15254240;z-index:1000}
+.halo-quiz-limit-dialog::backdrop{background:#0d182b80}
+.halo-quiz-limit-dialog select{width:100%;min-height:42px;margin-top:12px}
+.halo-quiz-limit-dialog .halo-actions{justify-content:flex-end;margin-bottom:0}
 .halo-row select{position:static;opacity:1;width:auto;max-width:57%;min-height:38px;border:0;border-radius:10px;background:#f0f4fc;color:#3766a1;padding:8px 10px;font:inherit;font-size:16px;flex-shrink:1;cursor:pointer}
+.halo-row.halo-profile-greeting{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 10px}
+.halo-profile-greeting>span{grid-column:1/-1}
+.halo-profile-greeting input[type=text]{width:100%;min-width:0;min-height:40px;padding:8px 10px;border:1px solid #e2e9f3;border-radius:10px;background:#f7faff;color:#294c72;font:inherit;font-size:16px}
 .halo-row input[type=number],.halo-row input[type=time]{min-width:0;width:91px;max-width:44%;padding:8px 9px;min-height:40px;font:inherit;font-size:16px;color:#294c72;border:1px solid #e2e9f3;border-radius:10px;background:#f5f8fc}.halo-row input[type=time]{width:115px}
 .halo-row input[type=checkbox]{appearance:none;-webkit-appearance:none;position:relative;flex-shrink:0;width:42px;height:25px;border:0;border-radius:25px;background:#d7dfeb;cursor:pointer;margin:0}.halo-row input[type=checkbox]:after{content:"";position:absolute;left:3px;top:3px;width:19px;height:19px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0001;transition:transform .15s}.halo-row input[type=checkbox]:checked{background:#2a7cff}.halo-row input[type=checkbox]:checked:after{transform:translateX(17px)}.halo-row input:disabled,.halo-row select:disabled{opacity:.5}
 .halo-note{padding:11px 13px;background:#e7edf9;border-radius:12px;color:#6f819b;font-size:12px;line-height:1.6;margin:12px 0}.halo-note:empty{display:none}.halo-actions{display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin:14px 0}.halo-action{border:0;border-radius:12px;padding:11px 15px;min-height:42px;background:#2b7df5;color:#fff;font:inherit;font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;gap:8px;align-items:center;justify-content:center;text-decoration:none}.halo-action .halo-icon{width:20px;height:20px;filter:brightness(0) invert(1)}.halo-action.secondary{background:#e8eefb;color:#416699}.halo-action:disabled{opacity:.45;cursor:wait}
@@ -326,13 +413,69 @@ nav{display:none!important}header.halo-header{display:flex;align-items:center;ga
 .halo-diagnostic-actions .btn{flex:1;min-height:44px;text-align:center}
 [data-tab=diagnostics] .diag{height:clamp(220px,42vh,360px)}
 [data-tab=diagnostics] .diag[hidden],[data-tab=diagnostics] [hidden]{display:none!important}
-.halo-donation{text-align:center;padding:25px 22px}.halo-donation>.halo-icon{width:34px;height:34px;margin:0 auto}.halo-donation h2{font-size:22px}.halo-donation h3{font-size:15px;margin:20px 0 10px}.halo-payment-qr{display:block;width:100%;max-width:300px;aspect-ratio:1;object-fit:contain;user-select:auto;-webkit-user-select:auto;margin:0 auto;border-radius:0}.halo-donation .halo-action{color:#fff;display:flex;width:100%;margin-top:18px}
+main.halo-support-page { height: var(--screen-height); }
+.halo-support-page > .halo-header { min-height: 44px; margin: 0 4px clamp(6px, 1.5vh, 12px); flex: none; }
+.halo-support-page [data-tab=donate] { display: flex; flex: 1 0 auto; }
+.halo-donation {
+  display: grid; flex: 1; grid-template-rows: auto auto auto minmax(140px, 1fr) auto auto auto;
+  gap: clamp(4px, 1.3vh, 12px); margin: 0; padding: clamp(10px, 2.2vh, 20px) clamp(12px, 4vw, 22px);
+  text-align: center; overflow: visible;
+}
+.halo-donation-title { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.halo-donation-title .halo-icon { width: 24px; height: 24px; }
+.halo-donation h2 { margin: 0; padding: 0; font-size: 20px; line-height: 1.3; }
+.halo-donation h3 { margin: 0; font-size: 15px; line-height: 1.3; }
+.halo-donation p { margin: 0; color: #59677b; font-size: 13px; line-height: 1.45; }
+.halo-donation .halo-note { padding: 5px 8px; font-size: 12px; }
+.halo-code-field { position: relative; min-width: 0; }
+.halo-payment-qr {
+  position: absolute; inset: 0; margin: auto; display: block;
+  width: auto; height: auto; max-width: min(100%, 310px); max-height: 100%; object-fit: contain;
+  -webkit-touch-callout: default; -webkit-user-select: auto; user-select: auto;
+}
+.halo-code-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.halo-code-actions .halo-action { min-height: 44px; padding: 8px; font-size: 14px; }
 .halo-inline{display:flex;align-items:center;flex-wrap:wrap;gap:9px;padding:12px 0;font-size:13px}.halo-inline select,.halo-actions select{min-height:40px;background:#fff;color:#294c72;padding:8px;border:1px solid #e1e8f3;border-radius:10px;max-width:100%;font:inherit;font-size:13px}.halo-inline input{width:75px;min-height:40px;font:inherit;padding:8px;border:1px solid #dce4ef;border-radius:10px}
 .halo-gallery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.halo-gallery button{padding:0;border:0;border-radius:12px;overflow:hidden;background:white;text-align:left;color:#273b56;cursor:pointer}.halo-gallery img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:#e1e6ee}.halo-gallery span{display:block;font-size:12px;padding:8px;line-height:1.45}.halo-preview{display:block;width:100%;height:auto;max-height:45vh;object-fit:contain;border-radius:12px;background:#101d31}
 .sheet{background:#f3f5fc;border-radius:24px 24px 0 0}.sheet h2{font-size:19px;font-weight:700;color:#17243c}.sheet .halo-actions{flex-direction:column;align-items:stretch}.sheet .halo-actions button{width:100%}.sheet .halo-pin-form .halo-actions{flex-direction:row}.sheet .halo-pin-form .halo-actions button{width:auto;flex:1}.toast{font-size:13px;max-width:calc(100vw - 32px);white-space:normal;text-align:center}
 #ssTimeBox,#focus,#moreKids,#kidsBox{display:none!important}a,button,input,select,summary{-webkit-tap-highlight-color:transparent}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #94b8ff;outline-offset:3px}button:active{opacity:.8}
-@media(max-width:350px){main{padding:14px 16px 24px}.halo-route{gap:9px}.halo-route-text b{font-size:14px}.halo-route-text small{font-size:11px}.halo-row{flex-wrap:wrap}.halo-row select{max-width:100%}.halo-header.home h1{font-size:28px}}
+@media(max-width:350px){main{padding:14px 16px 24px}.halo-route{gap:9px}.halo-route-text b{font-size:14px}.halo-route-text small{font-size:11px}.halo-row{flex-wrap:wrap}.halo-row select{max-width:100%}.halo-home-action{font-size:14px;gap:4px;padding-inline:4px}.halo-home-settings .halo-route{gap:5px;padding-inline:7px}}
 @media(min-width:768px){main{max-width:520px;padding:28px 28px 40px}.halo-gallery{grid-template-columns:repeat(3,minmax(0,1fr))}body{background:#edf1fa}}
+@media (max-height: 650px) {
+  .halo-home [data-tab=dashboard], .halo-home-actions, .halo-home-settings { gap: 5px; }
+  .halo-home-preview { padding-block: 7px; }
+  .halo-home-brand { margin-bottom: 5px; }
+  .halo-home-brand h1 { font-size: 27px; }
+  .halo-home-brand > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; }
+  .halo-home-brand .halo-subtitle { margin: 0; }
+  .halo-connected { padding-block: 3px 5px; }
+  .halo-preview-title { font-size: 16px; margin-top: 4px; }
+  .halo-preview-note { margin-top: 2px; }
+  .halo-home .halo-section-label { margin-block: 0; font-size: 16px; line-height: 1.2; }
+  .halo-home-settings .halo-route, .halo-home-settings .halo-route:last-child { min-height: 44px; padding-block: 5px; }
+  .halo-home .halo-footer { margin-top: 6px; }
+}
+@media (min-width: 540px) and (max-height: 520px) and (orientation: landscape) {
+  main.halo-home, main.halo-support-page { max-width: 820px; }
+  main.halo-home { --page-edge: 5px; }
+  .halo-home [data-tab=dashboard] {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(min-content, 1fr) auto; column-gap: 10px;
+  }
+  .halo-home-preview { grid-area: 1 / 1 / 3; grid-template-rows: auto minmax(52px, 1fr) auto auto; }
+  .halo-home-actions { grid-area: 3 / 1; }
+  .halo-home .halo-section-label { grid-area: 1 / 2; }
+  .halo-home-settings { grid-area: 2 / 2 / 4; grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
+  .halo-home .halo-footer { margin-top: 4px; }
+  .halo-donation {
+    grid-template-columns: minmax(140px, .8fr) minmax(0, 1.2fr);
+    grid-template-rows: repeat(5, auto); align-content: center; align-items: center; column-gap: 16px;
+  }
+  .halo-donation h3 { grid-area: 1 / 1; }
+  .halo-code-field { grid-area: 2 / 1 / 6; min-height: 140px; align-self: stretch; }
+  .halo-donation-title, .halo-donation-intro, .halo-code-guide, .halo-code-actions, .halo-donation .halo-note { grid-column: 2; }
+  .halo-donation-title { grid-row: 1; }
+}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
   .libscroll { max-height: 52vh; overflow-y: auto; overscroll-behavior: contain; margin: 0 -4px; padding: 2px 4px; }
   .libgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: max-content; gap: 12px 8px; }
@@ -343,6 +486,8 @@ nav{display:none!important}header.halo-header{display:flex;align-items:center;ga
   .libsearch { background: var(--card); border-radius: 10px; padding: 8px 12px; margin-bottom: 10px; }
   @media (prefers-color-scheme: dark) { .libsearch { background: #2c2c2e; } }
   .libsearch input { font-size: 16px; }
+fieldset.halo-choice-list { display:block; min-width:0; margin:12px 0 0; padding:8px 0; border:0; }
+fieldset.halo-choice-list legend { padding:0; font-weight:600; }
 </style>
 </head>
 <body>
@@ -1588,7 +1733,7 @@ function setTitle() {
   $('#title').textContent = folder ? folder.label : t(TITLES[tab]);
   $('#homeBack').hidden = !folder;
 }
-function show(next, keepScroll) {
+function show(next, keepScroll, writeHistory = true) {
   next = OLD_TABS[next] || next;
   if (!TABS.includes(next)) next = 'home';
   if (tab === next) {
@@ -1604,7 +1749,7 @@ function show(next, keepScroll) {
   if (tab === 'home') placeShelves();   // measured while the tab shows
   window.scrollTo(0, scrolls[tab] || 0);
   try { localStorage.setItem('aerial-tab', tab); } catch (e) {}
-  history.replaceState(null, '', '#' + tab);
+  if (writeHistory) history.replaceState(null, '', '#' + tab);
 }
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => show(b.dataset.go));
 $('#homeBack').onclick = () => { arrView = null; renderArrange('back'); };
@@ -2487,6 +2632,7 @@ function renderKids() {
   let line;
   if (!k.enabled) line = t('kids_off_line');
   else if (k.lock === 'day') line = t('kids_lock_day');
+  else if (k.lock === 'quiz_limit') line = t('halo_quizLimitUsed');
   else if (k.lock === 'late') line = t('kids_lock_late', { from: minClock(k.startMinute), to: minClock(k.endMinute) });
   else if (k.lock === 'break') line = t('kids_lock_break');
   else if (k.allowUntil) line = t('kids_allowed', { time: clockOf(k.allowUntil) });
@@ -2644,10 +2790,11 @@ function render() {
   renderArrange(false);
 }
 
-const haloInitialTab = location.hash.slice(1) || "dashboard";
+const haloInitialTab = location.hash.slice(1) || new URLSearchParams(location.search).get("view") || "dashboard";
 initLangSwitch();
 applyI18n();
-show((location.hash || '').slice(1) || (() => { try { return localStorage.getItem('aerial-tab'); } catch (e) { return null; } })(), true);
+// The companion router restores its own entry, including the page that opened diagnostics.
+show((location.hash || '').slice(1) || (() => { try { return localStorage.getItem('aerial-tab'); } catch (e) { return null; } })(), true, false);
 async function refresh() { try { state = await api('api/state'); render(); } catch (e) {} }
 refresh();
 setInterval(() => { if (!document.hidden && sheet.hidden && !arrDragging) refresh(); }, 6000);

@@ -22,9 +22,35 @@ class AnnouncementsStateTest {
     }
     private fun feed(kind: String = "important", revision: Int = 1) = """{"schema":1,"enabled":true,"announcements":[{"id":"test","revision":$revision,"kind":"$kind","title":"Notice","body":"Message"}]}"""
     @Before fun reset() { prefs.edit().clear().commit(); startProcess() }
-    @Test fun regularNoticeHasAnEntryButNeverAnAutomaticPopup() {
+    @Test fun regularNoticeAppearsOnHomeAndAcknowledgementSurvivesRestart() {
         prefs.edit().putString("feed", feed("info")).commit(); startProcess()
-        assertNotNull(Announcements.unread()); assertNull(Announcements.popup())
+        val n = requireNotNull(Announcements.popup())
+        assertFalse(n.important)
+        Announcements.presented(n)
+        Announcements.acknowledge(n)
+        startProcess()
+        assertNull(Announcements.popup())
+    }
+    @Test fun importantNoticePrecedesOrdinaryNoticeAndEachHasAnIndependentSnooze() {
+        val text = """{"schema":1,"enabled":true,"announcements":[
+            {"id":"regular","revision":1,"kind":"info","title":"News","body":"One"},
+            {"id":"priority","revision":1,"kind":"important","title":"Update","body":"Two"}]}"""
+        Announcements.acceptFeed(text, AnnouncementFeed.parse(text))
+        val priority = requireNotNull(Announcements.popup())
+        assertEquals("priority", priority.id)
+        Announcements.presented(priority)
+        Announcements.acknowledge(priority)
+        val regular = requireNotNull(Announcements.popup())
+        assertEquals("regular", regular.id)
+        Announcements.presented(regular)
+        Announcements.later(regular)
+        startProcess()
+        assertNull(Announcements.popup())
+        prefs.edit().putLong("later:${regular.key}", System.currentTimeMillis() - 1).commit()
+        assertEquals(regular.key, Announcements.popup()?.key)
+        Announcements.acknowledge(regular)
+        startProcess()
+        assertNull(Announcements.popup())
     }
     @Test fun acknowledgedRevisionStaysAcknowledgedAfterRestart() {
         prefs.edit().putString("feed", feed()).commit(); startProcess()
@@ -38,7 +64,7 @@ class AnnouncementsStateTest {
         prefs.edit().putString("feed", feed(revision = 2)).commit(); startProcess()
         assertEquals("test:2", Announcements.popup()?.key)
     }
-    @Test fun snoozeSurvivesRestartAndKeepsManualReadingAvailable() {
+    @Test fun snoozeSurvivesRestartWithoutMarkingTheNoticeRead() {
         prefs.edit().putString("feed", feed()).commit(); startProcess()
         val n = Announcements.popup()!!; Announcements.later(n); startProcess()
         assertNull(Announcements.popup()); assertNotNull(Announcements.unread())

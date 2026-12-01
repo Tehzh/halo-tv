@@ -33,16 +33,16 @@ import kotlin.math.roundToInt
  * closest to SF Symbols among icons an Android app may ship (SF Symbols are licensed for Apple
  * platforms only). Vector paths, rasterized at each UI size, in a square box.
  */
-enum class Glyph { Screen, Elders, Broom, TextAppearance, Performance, Folder, Pencil, Wifi, Ethernet, Offline, Gear, Input, Speaker, SpeakerMuted, Switches, EyeSlash, Move, Info, Trash, ChevronRight, ChevronLeft, Check, Hdmi, Antenna, Av, Sun, Photo, Play, Bag, CloudSun, Calendar, Cast, Shield, Globe, Moon, Cloud, CloudRain, CloudSnow, CloudFog, CloudBolt, Download, Power, Usb, Home, Kids, Coffee }
+enum class Glyph { LayoutSettings, ControlInput, ControlClean, Dock, Island, Screen, Phone, Elders, Broom, TextAppearance, Performance, Folder, Pencil, Wifi, Ethernet, Offline, Gear, Input, Speaker, SpeakerMuted, Switches, EyeSlash, Move, Info, Trash, ChevronRight, ChevronLeft, Check, Hdmi, Antenna, Av, Sun, Photo, Play, Bag, CloudSun, Calendar, Cast, Shield, Globe, Moon, Cloud, CloudRain, CloudSnow, CloudFog, CloudBolt, Download, Power, Usb, Home, Kids, Coffee, Mic }
 
 @Composable
-fun GlyphIcon(glyph: Glyph, color: Color, size: Dp, modifier: Modifier = Modifier, level: Float = 1f) {
+fun GlyphIcon(glyph: Glyph, color: Color, size: Dp, modifier: Modifier = Modifier, level: Float = 1f, fit: Boolean = false) {
     val data = glyphPath(glyph, level)
     Box(modifier.size(size).drawWithCache {
         val w = this.size.width.roundToInt().coerceAtLeast(1)
         val h = this.size.height.roundToInt().coerceAtLeast(1)
-        val key = Triple(data, w, h)
-        val image = glyphImages.get(key) ?: glyphImage(data, w, h).also { glyphImages.put(key, it) }
+        val key = GlyphRaster(data, w, h, fit)
+        val image = glyphImages.get(key) ?: glyphImage(data, w, h, fit).also { glyphImages.put(key, it) }
         onDrawBehind { drawImage(image, colorFilter = ColorFilter.tint(color)) }
     })
 }
@@ -65,6 +65,11 @@ private fun glyphPath(glyph: Glyph, level: Float): String? {
         }
         Glyph.Ethernet -> GlyphPaths.LAN
         Glyph.Offline -> GlyphPaths.WIFI_OFF
+        Glyph.LayoutSettings -> GlyphPaths.LAYOUT_SETTINGS
+        Glyph.ControlInput -> GlyphPaths.CONTROL_INPUT
+        Glyph.ControlClean -> GlyphPaths.CONTROL_CLEAN
+        Glyph.Dock -> GlyphPaths.DOCK
+        Glyph.Island -> GlyphPaths.ISLAND
         Glyph.Gear -> GlyphPaths.SETTINGS
         Glyph.Input -> GlyphPaths.INPUT
         Glyph.Speaker -> when {
@@ -76,6 +81,7 @@ private fun glyphPath(glyph: Glyph, level: Float): String? {
         Glyph.Switches -> null
         Glyph.EyeSlash -> GlyphPaths.VISIBILITY_OFF
         Glyph.Move -> GlyphPaths.OPEN_WITH
+        Glyph.Phone -> GlyphPaths.PHONE
         Glyph.Folder -> GlyphPaths.FOLDER
         Glyph.Pencil -> GlyphPaths.EDIT
         Glyph.Info -> GlyphPaths.INFO
@@ -107,16 +113,30 @@ private fun glyphPath(glyph: Glyph, level: Float): String? {
         Glyph.Home -> GlyphPaths.HOME
         Glyph.Kids -> GlyphPaths.KIDS
         Glyph.Coffee -> GlyphPaths.COFFEE
+        Glyph.Mic -> GlyphPaths.MIC
     }
 }
 
-private fun DrawScope.drawGlyph(data: String?, color: Color) {
+private fun DrawScope.drawGlyph(data: String?, color: Color, fit: Boolean = false) {
     val s = size.minDimension
     if (data == null) {
         drawPath(switches.getOrPut(s) { switchesPath(s) }, color)
         return
     }
     val path = parsed.getOrPut(data) { PathParser().parsePathString(data).toPath() }
+    if (fit) {
+        val bounds = path.getBounds()
+        val extent = maxOf(bounds.width, bounds.height)
+        if (extent > 0f) {
+            val factor = s * 0.82f / extent
+            translate(s / 2f, s / 2f) {
+                scale(factor, pivot = Offset.Zero) {
+                    translate(-bounds.center.x, -bounds.center.y) { drawPath(path, color) }
+                }
+            }
+            return
+        }
+    }
     // The symbols' box runs from y = -960 to 0.
     scale(s / 960f, pivot = Offset.Zero) {
         translate(0f, 960f) { drawPath(path, color) }
@@ -128,11 +148,11 @@ private fun DrawScope.drawGlyph(data: String?, color: Color) {
  * display size, then downsample. A white mask can be tinted without baking every focus color;
  * bitmap generation for app tiles still draws paths directly.
  */
-private fun glyphImage(data: String?, w: Int, h: Int): ImageBitmap {
+private fun glyphImage(data: String?, w: Int, h: Int, fit: Boolean): ImageBitmap {
     val large = ImageBitmap(w * 2, h * 2)
     // Snap Switches' geometry at the final size, before scaling the canvas for antialiasing.
     CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(large), Size(w.toFloat(), h.toFloat())) {
-        scale(2f, pivot = Offset.Zero) { drawGlyph(data, Color.White) }
+        scale(2f, pivot = Offset.Zero) { drawGlyph(data, Color.White, fit) }
     }
     val small = Bitmap.createScaledBitmap(large.asAndroidBitmap(), w, h, true)
     val immutable = small.copy(Bitmap.Config.ARGB_8888, false)
@@ -141,8 +161,10 @@ private fun glyphImage(data: String?, w: Int, h: Int): ImageBitmap {
     return immutable.asImageBitmap()
 }
 
-private val glyphImages = object : LruCache<Triple<String?, Int, Int>, ImageBitmap>(2 * 1024 * 1024) {
-    override fun sizeOf(key: Triple<String?, Int, Int>, value: ImageBitmap) = value.width * value.height * 4
+private data class GlyphRaster(val data: String?, val width: Int, val height: Int, val fit: Boolean)
+
+private val glyphImages = object : LruCache<GlyphRaster, ImageBitmap>(2 * 1024 * 1024) {
+    override fun sizeOf(key: GlyphRaster, value: ImageBitmap) = value.width * value.height * 4
 }
 
 // Tiles are drawn off the main thread while the UI draws glyphs on it.

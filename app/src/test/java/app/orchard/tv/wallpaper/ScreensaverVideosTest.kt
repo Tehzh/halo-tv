@@ -16,6 +16,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowMediaMetadataRetriever
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -173,6 +176,36 @@ class ScreensaverVideosTest {
     }
 
     @Test
+    fun stalledPosterDoesNotBlockLibraryAccessOrReviveADeletedFilm() {
+        val film = stored("c".repeat(32))
+        val bytes = javaClass.getResourceAsStream("/poster-test.jpg")!!.use { it.readBytes() }
+        val reading = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val input = object : java.io.ByteArrayInputStream(bytes) {
+            override fun read(buffer: ByteArray, offset: Int, count: Int): Int {
+                reading.countDown()
+                check(resume.await(10, TimeUnit.SECONDS))
+                return super.read(buffer, offset, count)
+            }
+        }
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val saving = executor.submit<Boolean> { ScreensaverVideos.savePoster(context, film.name, input, bytes.size.toLong()) }
+            assertTrue(reading.await(5, TimeUnit.SECONDS))
+            executor.submit {
+                assertEquals(film.name, ScreensaverVideos.all(context).single().id)
+                assertTrue(ScreensaverVideos.delete(context, film.name))
+            }.get(5, TimeUnit.SECONDS)
+            resume.countDown()
+            assertFalse(saving.get(5, TimeUnit.SECONDS))
+            assertFalse(film.exists())
+        } finally {
+            resume.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
     fun phonePageOffersFlipClockOnlyOnce() {
         val page = context.assets.open("web/index.html").bufferedReader().use { it.readText() }
         assertEquals(1, Regex("data-mode=\"flip_clock\"").findAll(page).count())
@@ -186,6 +219,20 @@ class ScreensaverVideosTest {
         stored("import-" + "c".repeat(32))
         stored("d".repeat(32)).resolve("video.mp4").delete()
         assertEquals(listOf(good.name), ScreensaverVideos.all(context).map { it.id })
+    }
+
+    @Test
+    fun directFrameLookupResolvesOnlyACompletePublishedFilmByItsLibraryId() {
+        val good = stored("a".repeat(32))
+        val broken = stored("b".repeat(32)).also { it.resolve("info.json").writeText("{}") }
+        val empty = stored("c".repeat(32), 0)
+        val incomplete = stored("import-" + "d".repeat(32))
+        assertEquals(ScreensaverVideos.all(context).single(), ScreensaverVideos.find(context, good.name))
+        for (id in listOf(broken.name, empty.name, incomplete.name, "z".repeat(32), "../screensaver-videos/" + good.name)) {
+            assertNull(ScreensaverVideos.find(context, id))
+        }
+        assertTrue(ScreensaverVideos.delete(context, good.name))
+        assertNull(ScreensaverVideos.find(context, good.name))
     }
 
     @Test

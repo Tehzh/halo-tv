@@ -28,14 +28,14 @@ class SettingsChoicesLayoutTest {
     @Test fun focusAndSoundChoicesFitWithoutHorizontalScrolling() {
         var density = 1f
         val focus = listOf(R.string.st_focus_high, R.string.st_focus_standard, R.string.focus_liquid_slide, R.string.focus_classic_glass_slide)
-        val sound = listOf(R.string.st_sounds_tv, R.string.st_sounds_aerial, R.string.sound_soft, R.string.sound_crystal, R.string.st_off)
+        val sound = app.orchard.tv.settings.UiSounds.entries.map { it.label }
         compose.runOnUiThread {
             host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
             val activity = host!!.get(); density = activity.resources.displayMetrics.density
             activity.setContent {
                 Column(Modifier.width(384.dp)) {
                     Choices(R.string.st_focus_style, null, {}, focus.mapIndexed { i, id -> i to id }, 0, {})
-                    Choices(R.string.st_sounds, null, {}, sound.mapIndexed { i, id -> i to id }, 0, {}, reserveCheck = true)
+                    Choices(R.string.st_sounds, null, {}, sound.mapIndexed { i, id -> i to id }, 0, {})
                 }
             }
         }

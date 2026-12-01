@@ -11,29 +11,19 @@ import org.json.JSONObject
 internal object ForecastRequest {
     private const val LIMIT = 64 * 1024
 
-    fun load(lat: Float, lon: Float): JSONObject {
+    fun load(lat: Float, lon: Float, attach: (HttpURLConnection) -> Unit = {}): JSONObject {
         val query = "latitude=$lat&longitude=$lon&current=temperature_2m,weather_code,is_day" +
             "&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto"
         return fetch("https://api.open-meteo.com/v1/forecast?$query") { url, fresh ->
-            read(app.orchard.tv.system.CompatibleHttp.open(url), fresh)
+            read(app.orchard.tv.system.CompatibleHttp.open(url).also(attach), fresh)
         }
     }
 
-    // Reopen a stale connection on the same secure endpoint before using the existing
-    // cleartext compatibility route on firmware whose TLS handshake never completes.
+    /** One fresh HTTPS connection after a timeout. Trust failures must reach the caller. */
     internal fun fetch(url: String, request: (String, Boolean) -> String): JSONObject {
-        return try {
-            JSONObject(request(url, false))
-        } catch (_: SocketTimeoutException) {
-            try {
-                JSONObject(request(url, true))
-            } catch (retry: IOException) {
-                if (retry !is SocketTimeoutException && retry !is SSLException) throw retry
-                JSONObject(request(url.replaceFirst("https://", "http://"), true))
-            }
-        } catch (_: SSLException) {
-            JSONObject(request(url.replaceFirst("https://", "http://"), true))
-        }
+        require(url.startsWith("https://"))
+        return try { JSONObject(request(url, false)) }
+        catch (_: SocketTimeoutException) { JSONObject(request(url, true)) }
     }
 
     private fun read(connection: HttpURLConnection, fresh: Boolean): String {

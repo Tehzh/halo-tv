@@ -60,22 +60,25 @@ class SystemIntentsTest {
         assertEquals(good, starts.last().component)
     }
 
-    @Test fun networkCanOpenFirmwareMainWithoutStandardActions() {
-        val good = activity("com.baofengtv.settings", Intent.ACTION_MAIN, category = null)
-        assertTrue(SystemIntents.openNetwork(context))
+    @Test fun networkLeavesFirmwareMainForTheProtectedSettingsFallback() {
+        val good = activity("com.baofengtv.settings", Intent.ACTION_MAIN, category = null,
+            name = "com.baofengtv.settings.MainActivity")
+        assertFalse(SystemIntents.openNetworkPage(context))
+        assertTrue(starts.isEmpty())
+        assertTrue(SystemIntents.openSettings(context))
         assertEquals(good, starts.single().component)
     }
 
     @Test fun wifiFilterWithoutDefaultStillWorks() {
         val good = activity("vendor.network", Settings.ACTION_WIFI_SETTINGS, category = null)
-        assertTrue(SystemIntents.openNetwork(context))
+        assertTrue(SystemIntents.openNetworkPage(context))
         assertEquals(good, starts.single().component)
     }
 
     @Test fun wirelessSettingsAreUsedBeforeGenericSettings() {
         val good = activity("vendor.wireless", Settings.ACTION_WIRELESS_SETTINGS)
         activity("vendor.settings", Settings.ACTION_SETTINGS)
-        assertTrue(SystemIntents.openNetwork(context))
+        assertTrue(SystemIntents.openNetworkPage(context))
         assertEquals(good, starts.single().component)
     }
 
@@ -97,7 +100,7 @@ class SystemIntentsTest {
 
     @Test fun noRoutesReturnsFailureInsteadOfClaimingOpened() {
         assertFalse(SystemIntents.openSettings(context))
-        assertFalse(SystemIntents.openNetwork(context))
+        assertFalse(SystemIntents.openNetworkPage(context))
         assertFalse(SystemIntents.openApplicationDetails(context, "user.app"))
         assertTrue(starts.isEmpty())
     }
@@ -147,7 +150,7 @@ class SystemIntentsTest {
         activity("user.app", Intent.ACTION_MAIN, system = false)
         activity("system.installer", Intent.ACTION_DELETE)
         var closed = false
-        val sheet = AppInfoSheet(context, { closed = true }, "User app", "user.app")
+        val sheet = AppInfoSheet(context, { closed = true }, "User app", "user.app") { it() }
         assertTrue(starts.isEmpty())
         sheet.focused!!.click()
         assertTrue(closed)

@@ -47,7 +47,7 @@ esac
                 file = root/name
                 file.write_text(body)
                 file.chmod(0o755)
-            env = dict(os.environ, PATH=str(root)+os.pathsep+os.environ['PATH'],
+            env = dict(os.environ, HALO_USE_UPSTREAM_AERIAL='1', PATH=str(root)+os.pathsep+os.environ['PATH'],
                        BUILD='1', APK_FILE='', TV='example.invalid', STAY_CONNECTED='1',
                        JAVA_HOME=str(root), ANDROID_HOME=str(root), SDK='19' if flavor == 'lite' else '30',
                        LOG=str(root/'calls'), ARTIFACT=str(artifact), INSTALLED=str(root/'installed'),

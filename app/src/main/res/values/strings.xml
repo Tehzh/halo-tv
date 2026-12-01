@@ -5,7 +5,9 @@
     <string name="aerial_library_choose">Select a video to preview</string>
     <string name="aerial_library_rotate">Rotate aerial videos</string>
     <string name="st_device_capacity">Memory &amp; storage</string>
-    <string name="st_device_capacity_hint">Show available RAM and internal storage below the Home clock.</string>
+    <string name="st_device_capacity_hint">Show available RAM, storage and HaloTV’s last background memory sample.</string>
+    <string name="home_background_memory">HaloTV memory when last in background: %1$s</string>
+    <string name="home_memory_pending">Awaiting sample</string>
     <string name="home_device_capacity">RAM available %1$s · Storage available %2$s</string>
 
     <string name="app_name" translatable="false">Halo TV</string>
@@ -78,7 +80,7 @@
     <string name="cc_brightness">Brightness</string>
     <string name="cc_brightness_in_settings">Picture Settings</string>
     <string name="cc_personalize">Personalize</string>
-    <string name="wp_title">Personalize</string>
+    <string name="wp_title">HaloTV Settings</string>
     <string name="wp_wallpaper">Wallpaper</string>
     <string name="wp_weather">Weather</string>
     <string name="wp_weather_none">No weather yet. It loads once the TV is online.</string>
@@ -154,18 +156,18 @@
     <string name="st_home_one_row">One Row</string>
     <string name="st_home_layout_hint">One Row puts only the top row on screen, low down, so more of the wallpaper shows, a family photo say. Two Rows shows the top of the second row too. Press down for the rest.</string>
     <string name="st_plate">Top Row</string>
-    <string name="st_plate_hint">A plate of frosted glass under the top row, as on Apple TV, or the apps straight on the wallpaper.</string>
-    <string name="st_plate_glass">Glass</string>
+    <string name="st_plate_hint">Choose a frosted or clear plate, or show the apps straight on the wallpaper.</string>
+    <string name="st_plate_glass">Frosted effect</string>
     <string name="st_plate_none">None</string>
     <string name="st_sounds">Sounds</string>
     <string name="st_sounds_hint">A sound as focus moves, and on select and Back, as on Apple TV.</string>
-    <string name="st_sounds_tv_hint">The TV\'s own key sounds, as in its menus. Silent if key sounds are off in the TV\'s settings: choose Halo TV then.</string>
-    <string name="st_sounds_tv">TV</string>
-    <string name="st_sounds_aerial">Halo TV</string>
+    <string name="st_sounds_tv_hint">The TV\'s own key sounds, as in its menus. Silent if key sounds are off in the TV\'s settings: choose Crisp then.</string>
+    <string name="st_sounds_tv">System</string>
+    <string name="st_sounds_aerial">Crisp</string>
     <string name="st_on">On</string>
     <string name="st_off">Off</string>
     <string name="st_hidden_apps">Hidden Apps</string>
-    <string name="st_hidden_apps_hint">Apps hidden from Home are kept here, to put back. With a parental PIN set, it asks for the PIN first.</string>
+    <string name="st_hidden_apps_hint">Apps hidden from Home are kept here so they can be put back.</string>
     <string name="st_home_lock">Lock Home</string>
     <string name="st_home_lock_hint">When on, holding OK or pressing Menu on an app opens no menu, so apps can’t be moved, hidden or uninstalled by accident. With a parental PIN, turning it off asks for the PIN.</string>
     <string name="home_locked_notice">Home is locked. To arrange apps, turn off Lock Home in Personalize.</string>
@@ -185,7 +187,7 @@
     <string name="cc_inputs_list">Show in the List</string>
     <string name="cc_inputs_list_hint">Untick inputs this TV lists but does not have, or that you never use. They leave the list and Home.</string>
     <string name="cc_inputs_cec">Switch When a Device Turns On</string>
-    <string name="cc_inputs_cec_hint">When a console or a box turns itself on over HDMI-CEC (One Touch Play), the TV switches to its input, as the TV’s own home screen does. Not every TV says when this happens; Amlogic TVs such as many Xiaomi models do.</string>
+    <string name="cc_inputs_cec_hint">When a console or a box turns itself on over HDMI-CEC (One Touch Play), the TV switches to its input, as the TV’s own home screen does. Not every TV says when this happens; Amlogic TVs such as many Xiaomi models do, and on Whaley TVs it works while Aerial’s Home is in front.</string>
     <string name="cc_inputs_pin">Show on Home (any number)</string>
     <string name="cc_inputs_boot">When the TV Turns On (one)</string>
     <string name="cc_inputs_boot_none">Nothing, stay on Halo TV</string>
@@ -221,7 +223,7 @@
     <string name="st_pin">Parental PIN</string>
     <string name="st_pin_off">Off</string>
     <string name="st_pin_on">On</string>
-    <string name="st_pin_hint">Asked before TV settings open and before hidden apps come back.</string>
+    <string name="st_pin_hint">Once a parental PIN is set, opening TV system settings from HaloTV requires that PIN. This helps prevent children from uninstalling HaloTV through system settings.</string>
     <string name="pin_enter">Enter PIN</string>
     <string name="pin_enter_hint">Use the number keys or the keypad below.</string>
     <string name="pin_create">Choose a PIN</string>
@@ -289,7 +291,7 @@
     <string name="donate_subtitle">Support the Halo TV maintainer</string>
     <string name="donate_description">Thank you for enjoying Halo TV. Your support helps ongoing development and maintenance.</string>
     <string name="donate_hint">Voluntary support; any amount. All features remain free.</string>
-    <string name="donate_wechat">WeChat Pay</string>
+    <string name="donate_wechat">WeChat appreciation</string>
     <string name="donate_alipay">Alipay</string>
     <string name="donate_close">Close</string>
     <string name="donate_back">Press Back to close</string>
@@ -299,7 +301,7 @@
     <string name="guard_turn_off_hint">Stops Home Guard and its automatic recovery. To change the default launcher, use system settings.</string>
     <string name="cc_system_settings">System Settings</string>
     <string name="cc_halo_settings">Halo TV Settings</string>
-    <string name="halo_notice_title">Halo TV Notice</string>
+    <string name="halo_notice_title">About HaloTV</string>
     <string name="halo_notice_body">Halo TV is not a work by the original author of Aerial, nor an official release. This project is a derivative of the open-source pengchujin/aerial-tv project (https://github.com/pengchujin/aerial-tv), prepared and published by Null_. The original Aerial project and its name, code, and licenses belong to their respective rights holders. This project is not affiliated with or endorsed by the author of Aerial, Apple, or any TV manufacturer.</string>
     <string name="halo_notice_close">Close</string>
     <string name="halo_notice_back">Press Back to close</string>
@@ -318,13 +320,15 @@
     <string name="clock_white">White</string>
     <string name="clock_dark_gray">Dark gray</string>
     <string name="clock_black">Black</string>
-    <string name="plate_liquid">Liquid glass</string>
+    <string name="plate_liquid">Clear effect</string>
     <string name="category_static">Static wallpapers</string>
     <string name="category_dynamic">Live wallpapers</string>
     <string name="category_saver">Screensaver</string>
-    <string name="focus_liquid_slide">Liquid slide</string>
+    <string name="focus_liquid_slide">Borderless glass</string>
     <string name="sound_soft">Soft</string>
-    <string name="sound_crystal">Crystal</string>
+    <string name="sound_wood">Wood tap</string>
+    <string name="sound_pop">Soft pop</string>
+    <string name="sound_bell">Chime</string>
     <string name="video_sound">Video wallpaper audio</string>
     <string name="video_sound_hint">Applies to uploaded video wallpapers; muted by default.</string>
     <string name="video_muted">Muted</string>
@@ -358,7 +362,7 @@
     <string name="settings_icon_visibility">Settings icon</string>
     <string name="settings_icon_always">Always visible</string>
     <string name="settings_icon_fade">Fade out</string>
-    <string name="settings_icon_fade_hint">Fades after inactivity; press Up or Menu to show it again. Hidden remains invisible but can still be selected.</string>
+    <string name="settings_icon_fade_hint">Press Up or Menu, or tap empty wallpaper to show the icons again.</string>
     <string name="show_lunar_date">Lunar date</string>
     <string name="lunar_date_value">Lunar %1$s</string>
     <string name="lite_weather_phone_hint">Scan the QR code to set the weather city on your phone.</string>
@@ -561,6 +565,13 @@
 WeChat: scan code  ·  Email: 1227888560@qq.com</string>
     <string name="halo_contact_heading_email">Contact: WeChat / Douyin / Xiaohongshu · 1227888560@qq.com</string>
     <string name="aerial_source_about">Videos from Apple; thumbnail catalogue references Aerial Views (https://github.com/theothernt/AerialViews). Rights belong to their respective owners.</string>
+    <string name="family_session_action">At the session limit</string>
+    <string name="family_session_quiz">Take a quiz</string>
+    <string name="family_session_rest">Take a break</string>
+    <string name="family_session_minutes">Session limit (minutes)</string>
+    <string name="family_rest_minutes">Break length (minutes)</string>
+    <string name="kids_minutes_range">Enter 1–%d minutes.</string>
+    <string name="weather_current_temperature">Now %1$d°C</string>
     <string name="quiz_interval">Quiz interval (minutes)</string>
     <string name="elder_reminder">Rest reminder (minutes)</string>
     <string name="quiz_reward_max">Maximum reward (minutes)</string>
@@ -613,14 +624,14 @@ WeChat: scan code  ·  Email: 1227888560@qq.com</string>
     <string name="quiz_pick_before_submit">Choose an answer first</string>
     <string name="quiz_score">%1$d of %2$d correct</string>
     <string name="quiz_back_to_questions">Back to the quiz</string>
-    <string name="halo_dock_corners">Corner style</string>
+    <string name="halo_dock_corners">Icon and Dock shape</string>
     <string name="halo_dock_size">Dock and icon size</string>
     <string name="halo_dock_size_hint">Resize the Dock and app icons together. Default keeps the current size.</string>
     <string name="halo_dock_size_small">Small</string>
     <string name="halo_dock_size_default">Default</string>
     <string name="halo_dock_size_large">Large</string>
-    <string name="halo_dock_corners_round">Large radius</string>
-    <string name="halo_dock_corners_compact">Small radius</string>
+    <string name="halo_dock_corners_round">Large corners</string>
+    <string name="halo_dock_corners_compact">Small corners</string>
     <string name="quiz_parent_allowance_hint">A parent can choose extra viewing time below or leave Kids mode.</string>
     <string name="quiz_rest_message_playful">Hey there! The world outside the screen is even more fun. Move around, look into the distance, and come back refreshed!</string>
     <string name="quiz_remote_hint">Arrows to choose · OK to answer</string>
@@ -641,7 +652,7 @@ WeChat: scan code  ·  Email: 1227888560@qq.com</string>
     <string name="halo_guard_restore_missing">Automatic recovery is not authorized. Enable Accessibility manually; if it stops after wake or restart, follow the QR guide to grant recovery access over ADB.</string>
     <string name="halo_guard_repair">Reconnect Home Guard</string>
     <string name="halo_guard_restricted">App info: check Allow restricted settings</string>
-    <string name="focus_classic_glass_slide">Classic glass slide</string>
+    <string name="focus_classic_glass_slide">Bordered glass</string>
     <string name="flip_seconds_style">Seconds style</string>
     <string name="flip_seconds_numeric">Numeric seconds</string>
     <string name="flip_seconds_colon">Blinking colon</string>
@@ -681,4 +692,11 @@ WeChat: scan code  ·  Email: 1227888560@qq.com</string>
     <string name="a11y_delete">Delete</string>
     <string name="aerial_quality_4k_trial">Try 4K SDR</string>
     <string name="aerial_quality_4k_trial_hint">Auto keeps using 1080p on this device. To test 4K SDR, select it here. Playback falls back to 1080p if the test fails.</string>
+    <string name="quiz_daily_limit">Daily quiz renewals</string>
+    <string name="quiz_daily_limit_count">%1$d times</string>
+    <string name="quiz_daily_limit_used">Today’s quiz renewals have been used up</string>
+    <string name="quiz_daily_limit_parent">Ask a parent to enter their PIN to adjust the limit or allow more time.</string>
+    <string name="phone_rotate_link">Reset phone link</string>
+    <string name="pin_cooldown">Too many attempts. Try again later.</string>
+    <string name="weather_unknown">Weather unavailable</string>
 </resources>

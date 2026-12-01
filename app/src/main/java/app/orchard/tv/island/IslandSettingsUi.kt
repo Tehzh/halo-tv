@@ -1,6 +1,7 @@
 package app.orchard.tv.island
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,27 +27,40 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import app.orchard.tv.ui.components.RemoteDialog
 import androidx.compose.ui.window.DialogProperties
 import app.orchard.tv.R
 import app.orchard.tv.apps.AppEntry
 import app.orchard.tv.system.SystemProbe
 import app.orchard.tv.ui.components.Pressable
+import app.orchard.tv.ui.components.HaloSettingsMaterial
 import app.orchard.tv.ui.components.settingsFrost
 import app.orchard.tv.ui.theme.Glyph
 import app.orchard.tv.ui.theme.GlyphIcon
 import app.orchard.tv.ui.theme.Palette
 import app.orchard.tv.ui.theme.Type
+import app.orchard.tv.ui.wallpaper.LocalSettingsSidebarFocus
 
 @Composable
-internal fun IslandSettings(preferences: IslandPreferences, apps: List<AppEntry>, master: FocusRequester) {
+internal fun IslandSettings(
+    preferences: IslandPreferences,
+    apps: List<AppEntry>,
+    master: FocusRequester,
+    verifySystemAccess: (() -> Unit) -> Unit,
+) {
     val context = LocalContext.current
     val options = preferences.options
     val sourceButton = remember { FocusRequester() }
@@ -72,14 +87,21 @@ internal fun IslandSettings(preferences: IslandPreferences, apps: List<AppEntry>
     }
 
     if (choosing) {
-        IslandAppPicker(candidates, options.musicPackage, onClose = { choosing = false; returnToSource = true }) { pkg ->
-            preferences.change { it.copy(musicPackage = pkg) }
+        CompositionLocalProvider(LocalSettingsSidebarFocus provides null) {
+            IslandAppPicker(candidates, options.musicPackages, onClose = { choosing = false; returnToSource = true }) { pkg ->
+                preferences.change { options ->
+                    val selected = options.musicPackages
+                    options.copy(musicPackages = if (pkg in selected) selected - pkg else selected + pkg)
+                }
+            }
         }
     }
 
     if (choosingPosition) {
-        IslandPositionPicker(options.position, onClose = { choosingPosition = false; returnToPosition = true }) { position ->
-            preferences.change { it.copy(position = position) }
+        CompositionLocalProvider(LocalSettingsSidebarFocus provides null) {
+            IslandPositionPicker(options.position, onClose = { choosingPosition = false; returnToPosition = true }) { position ->
+                preferences.change { it.copy(position = position) }
+            }
         }
     }
 
@@ -99,7 +121,6 @@ internal fun IslandSettings(preferences: IslandPreferences, apps: List<AppEntry>
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        BasicText(stringResource(R.string.island_title), style = Type.Title.copy(fontWeight = FontWeight.SemiBold))
         IslandOption(R.string.island_enabled, options.enabled, master) { enabled -> preferences.change { it.copy(enabled = enabled) } }
         BasicText(
             stringResource(R.string.island_cost) + "\n" + stringResource(R.string.island_playback_hint),
@@ -109,21 +130,29 @@ internal fun IslandSettings(preferences: IslandPreferences, apps: List<AppEntry>
         if (options.enabled) {
             IslandOption(R.string.island_music, options.music) { enabled -> preferences.change { it.copy(music = enabled) } }
             if (options.music) {
-                val selected = candidates.firstOrNull { it.packageName == options.musicPackage }?.label
-                IslandSettingRow(stringResource(R.string.island_source), selected ?: stringResource(R.string.island_no_source),
+                val selected = candidates.filter { it.packageName in options.musicPackages }
+                val sourceLabel = when (selected.size) {
+                    0 -> stringResource(R.string.island_no_source)
+                    1 -> selected.single().label
+                    else -> stringResource(R.string.island_sources_selected, selected.size)
+                }
+                IslandSettingRow(stringResource(R.string.island_source), sourceLabel,
                     sourceButton, arrow = true, onClick = { choosing = true })
                 IslandSettingRow(
                     stringResource(R.string.island_access),
                     stringResource(if (allowed) R.string.island_access_on else R.string.island_access_off),
                     arrow = true,
                 ) {
-                    couldNotOpen = !runCatching {
-                        val intent = SystemProbe.revivalSettingsIntent(context) ?: return@runCatching false
-                        context.startActivity(intent)
-                        true
-                    }.getOrDefault(false)
+                    verifySystemAccess {
+                        couldNotOpen = !runCatching {
+                            val intent = SystemProbe.revivalSettingsIntent(context) ?: return@runCatching false
+                            context.startActivity(intent)
+                            true
+                        }.getOrDefault(false)
+                    }
                 }
-                BasicText(stringResource(if (couldNotOpen) R.string.island_access_manual else R.string.island_access_hint),
+                BasicText(stringResource(if (couldNotOpen) R.string.island_access_manual else R.string.island_access_hint) +
+                    "\n" + stringResource(R.string.island_media_hint),
                     style = Type.Caption.copy(color = Palette.SecondaryLabel),
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
             }
@@ -147,7 +176,7 @@ private fun IslandOption(label: Int, current: Boolean, requester: FocusRequester
 @Composable
 private fun IslandPositionPicker(current: IslandPosition, onClose: () -> Unit, onChoose: (IslandPosition) -> Unit) {
     val first = remember { FocusRequester() }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    RemoteDialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.widthIn(max = 360.dp).fillMaxWidth().settingsFrost(22.dp).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)) {
             BasicText(stringResource(R.string.island_position), style = Type.Title.copy(fontWeight = FontWeight.SemiBold))
@@ -157,46 +186,43 @@ private fun IslandPositionPicker(current: IslandPosition, onClose: () -> Unit, o
                 ) { onChoose(position); onClose() }
             }
         }
-        LaunchedEffect(Unit) { withFrameNanos { }; first.requestFocus() }
+        LaunchedEffect(Unit) { withFrameNanos { }; runCatching { first.requestFocus() } }
     }
 }
 
 @Composable
-private fun IslandAppPicker(apps: List<AppEntry>, selected: String?, onClose: () -> Unit, onChoose: (String?) -> Unit) {
+private fun IslandAppPicker(apps: List<AppEntry>, selected: Set<String>, onClose: () -> Unit, onToggle: (String) -> Unit) {
     val first = remember { FocusRequester() }
-    val cancel = remember { FocusRequester() }
-    val initialApp = remember(apps, selected) { apps.indexOfFirst { it.packageName == selected }.coerceAtLeast(0) }
+    val done = remember { FocusRequester() }
+    val initialApp = remember(apps) { apps.indexOfFirst { it.packageName in selected }.coerceAtLeast(0) }
     val list = rememberLazyListState(initialFirstVisibleItemIndex = initialApp)
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    RemoteDialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             Modifier.widthIn(max = 440.dp).fillMaxWidth()
                 .settingsFrost(22.dp).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             BasicText(stringResource(R.string.island_source), style = Type.Title.copy(fontWeight = FontWeight.SemiBold))
-            if (apps.isEmpty()) BasicText(stringResource(R.string.island_empty_sources), style = Type.Caption)
-            LazyColumn(state = list, modifier = Modifier.heightIn(max = 324.dp),
+            BasicText(stringResource(if (apps.isEmpty()) R.string.island_empty_sources else R.string.island_sources_hint),
+                style = Type.Caption.copy(color = Palette.SecondaryLabel))
+            LazyColumn(state = list, modifier = Modifier.heightIn(max = 288.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 itemsIndexed(apps, key = { _, app -> app.packageName }) { index, app ->
+                    val checked = app.packageName in selected
                     IslandSettingRow(app.label, requester = if (index == initialApp) first else null,
-                        check = selected == app.packageName) {
-                        onChoose(app.packageName)
-                        onClose()
-                    }
-                }
-                item {
-                    IslandSettingRow(stringResource(R.string.island_no_source), requester = if (apps.isEmpty()) first else null,
-                        check = selected == null) {
-                        onChoose(null)
-                        onClose()
+                        check = checked, modifier = Modifier.semantics {
+                            role = Role.Checkbox
+                            toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
+                        }.focusProperties { right = done }) {
+                        onToggle(app.packageName)
                     }
                 }
             }
-            IslandSettingRow(stringResource(android.R.string.cancel), requester = cancel, onClick = onClose)
+            IslandSettingRow(stringResource(R.string.island_sources_done), requester = done, onClick = onClose)
         }
         LaunchedEffect(Unit) {
             withFrameNanos { }
-            if (!runCatching { first.requestFocus() }.getOrDefault(false)) cancel.requestFocus()
+            if (!runCatching { first.requestFocus() }.getOrDefault(false)) runCatching { done.requestFocus() }
         }
     }
 }
@@ -208,14 +234,19 @@ private fun IslandSettingRow(
     requester: FocusRequester? = null,
     arrow: Boolean = false,
     check: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(12.dp)
-    Pressable(onClick, Modifier.fillMaxWidth(), focusRequester = requester, focusedScale = 1f) { state ->
-        val fg = if (state.focused) Palette.OnFocus else Palette.Label
+    val sidebar = LocalSettingsSidebarFocus.current
+    Pressable(onClick, modifier.fillMaxWidth().focusProperties {
+        if (sidebar != null) left = sidebar
+    }, focusRequester = requester, focusedScale = 1f) { state ->
+        val fg = Color(HaloSettingsMaterial.light)
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(shape)
-                .background(if (state.focused) Palette.Focus else Color.White.copy(alpha = 0.075f))
+            Modifier.fillMaxWidth().heightIn(min = 42.dp)
+                .background(Color(if (state.focused) HaloSettingsMaterial.focus else HaloSettingsMaterial.chip), shape)
+                .then(if (state.focused) Modifier.border(2.dp, Color(HaloSettingsMaterial.accent), shape) else Modifier)
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),

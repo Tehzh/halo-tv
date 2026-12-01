@@ -1,10 +1,6 @@
 package app.orchard.tv.ui.components
 
 import android.app.Dialog
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RadialGradient
-import android.graphics.Shader
 import android.view.Gravity
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
@@ -15,27 +11,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
 import kotlin.math.roundToInt
 
 // One opaque texture shared by settings pages and native pickers. No wallpaper sampling or live blur.
-private val frost by lazy {
-    createBitmap(160, 90).also { bitmap ->
-        Canvas(bitmap).apply {
-            drawColor(0xFF172336.toInt())
-            val paint = Paint()
-            fun light(x: Float, y: Float, radius: Float, color: Int) {
-                paint.shader = RadialGradient(x, y, radius, color, color and 0x00FFFFFF, Shader.TileMode.CLAMP)
-                drawPaint(paint)
-            }
-            light(29f, -7f, 115f, 0xFF40536A.toInt())
-            light(128f, 30f, 91f, 0xB04C536E.toInt())
-            light(105f, 95f, 84f, 0x883E4966.toInt())
-            light(3f, 83f, 80f, 0xCC0D1729.toInt())
-        }
-    }
-}
+private val frost get() = HaloSettingsMaterial.backdrop
 
 private val frostImage by lazy { frost.asImageBitmap() }
 

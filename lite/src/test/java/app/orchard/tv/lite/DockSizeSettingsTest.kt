@@ -21,6 +21,20 @@ class DockSizeSettingsTest {
     @Before fun before() { reset(); prefs.edit().clear().commit() }
     @After fun after() { reset(); prefs.edit().clear().commit() }
 
+    @Test fun toolbarPreservesSelectionOrderAndValidatesOldOrMalformedPreferences() {
+        LiteSettings.init(context)
+        assertTrue(LiteSettings.desktopShortcuts.isEmpty())
+        listOf(DesktopShortcut.Power, DesktopShortcut.Network, DesktopShortcut.Input).forEach { assertTrue(LiteSettings.toggleShortcut(it)) }
+        assertFalse(LiteSettings.toggleShortcut(DesktopShortcut.Clean))
+        assertTrue(LiteSettings.toggleShortcut(DesktopShortcut.Network))
+        assertTrue(LiteSettings.toggleShortcut(DesktopShortcut.Wallpaper))
+        reset(); LiteSettings.init(context)
+        assertEquals(listOf(DesktopShortcut.Power, DesktopShortcut.Input, DesktopShortcut.Wallpaper), LiteSettings.desktopShortcuts)
+        prefs.edit().putString("desktop_shortcuts", "removed,network,network,input,clean,power").commit()
+        reset(); LiteSettings.init(context)
+        assertEquals(listOf(DesktopShortcut.Network, DesktopShortcut.Input, DesktopShortcut.Clean), LiteSettings.desktopShortcuts)
+    }
+
     @Test fun oldInstallKeepsOriginalDockAndOtherSettings() {
         prefs.edit().putInt("home_columns", 4).putBoolean("compact_dock_corners", true).commit()
         LiteSettings.init(context)
@@ -58,6 +72,7 @@ class DockSizeSettingsTest {
             override fun openFolder(folder: AppEntry) {}
             override fun openMenu(app: AppEntry, tile: View) {}
             override fun openControlCenter() {}
+            override fun activateShortcut(shortcut: DesktopShortcut) {}
             override fun openWallpaperSettings() {}
             override fun openNetworkSettings() {}
             override fun startSaver() {}
@@ -91,17 +106,20 @@ class DockSizeSettingsTest {
         Ui.init(context)
         LiteSettings.init(context)
         assertEquals(1, LiteSettings.settingsIconPosition)
+        listOf(DesktopShortcut.Input, DesktopShortcut.Power, DesktopShortcut.Wallpaper).forEach { LiteSettings.toggleShortcut(it) }
         val home = HomeView(context, object : HomeView.Host {
             override fun launch(app: AppEntry) {}
             override fun openFolder(folder: AppEntry) {}
             override fun openMenu(app: AppEntry, tile: View) {}
             override fun openControlCenter() {}
+            override fun activateShortcut(shortcut: DesktopShortcut) {}
             override fun openWallpaperSettings() {}
             override fun openNetworkSettings() {}
             override fun startSaver() {}
             override fun moved(key: String, target: String) {}
             override fun inGrid(grid: Boolean) {}
         })
+        LiteSettings.chooseClockSizeMode(2)
         for (gear in 0..2) {
             LiteSettings.chooseSettingsIconPosition(gear)
             reset()
@@ -115,6 +133,12 @@ class DockSizeSettingsTest {
                     home.measure(View.MeasureSpec.makeMeasureSpec(Ui.screenW, View.MeasureSpec.EXACTLY),
                         View.MeasureSpec.makeMeasureSpec(Ui.screenH, View.MeasureSpec.EXACTLY))
                     home.layout(0, 0, Ui.screenW, Ui.screenH)
+                    assertEquals(4, home.topRight.childCount)
+                    assertTrue(home.topRight.width >= 4 * Ui.pxi(40f))
+                    assertTrue(home.topRight.left >= 0 && home.topRight.right <= Ui.screenW)
+                    val overlapsClock = home.clock.left < home.topRight.right && home.topRight.left < home.clock.right &&
+                        home.clock.top < home.topRight.bottom && home.topRight.top < home.clock.bottom
+                    assertFalse("clock=$clock, dock=$dock, gear=$gear", overlapsClock)
                     val margin = Ui.pxi(HomeView.TILE_MARGIN)
                     if (gear == 0) {
                         assertEquals(margin, home.topRight.left)

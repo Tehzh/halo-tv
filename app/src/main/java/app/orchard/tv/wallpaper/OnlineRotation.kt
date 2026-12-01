@@ -1,6 +1,7 @@
 package app.orchard.tv.wallpaper
 
 import app.orchard.tv.system.CompatibleHttp
+import app.orchard.tv.system.DiagLog
 
 import android.content.Context
 import android.graphics.BitmapFactory
@@ -21,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.net.HttpURLConnection
+import kotlinx.coroutines.flow.collectLatest
 import java.net.URI
 import java.net.URL
 
@@ -35,6 +37,7 @@ object OnlineRotation {
     var bingStatus by mutableStateOf(BingRotationStatus.Idle); private set
     private var generation = 0
     private var running: Job? = null
+    private var timer: Job? = null
     private var initialized = false
 
     fun init(context: Context) {
@@ -43,14 +46,36 @@ object OnlineRotation {
         CompatibleHttp.init(app)
         bingMinutes = prefs.getInt("bing_minutes", 0).coerceIn(-1, 10080)
         videoMinutes = prefs.getInt("video_minutes", 0).coerceIn(-1, 10080)
-        scope.launch {
-            while (true) {
-                try { checkDue() } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { Log.w("OnlineRotation", "rotation check failed", e) }
-                delay(30_000)
+        scheduleTimer(checkImmediately = true)
+    }
+
+    private fun scheduleTimer(checkImmediately: Boolean = false) {
+        if (bingMinutes <= 0 && videoMinutes <= 0) {
+            timer?.cancel()
+            timer = null
+            return
+        }
+        timer?.cancel()
+        timer = scope.launch {
+            // Switching wallpaper or changing the interval must wake a previously idle timer.
+            androidx.compose.runtime.snapshotFlow { Wallpapers.selectedId }.collectLatest { selected ->
+                var checkNow = checkImmediately
+                while (true) {
+                    val now = System.currentTimeMillis()
+                    val wait = nextRotationDelay(now,
+                        prefs.getLong("bing_next", 0).takeIf { bingMinutes > 0 && selected == prefs.getString("bing_target", null) },
+                        prefs.getLong("video_next", 0).takeIf { videoMinutes > 0 && selected == Wallpapers.LIVE })
+                        ?: return@collectLatest
+                    if (!checkNow || wait > 0) delay(if (wait > 0) wait else 30_000L)
+                    checkNow = false
+                    try { checkDue() } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { Log.w("OnlineRotation", "rotation check failed", e) }
+                }
             }
         }
     }
+
+    fun clockChanged() { if (initialized) scheduleTimer(checkImmediately = true) }
 
     fun chooseBingMinutes(minutes: Int, category: String) {
         bingMinutes = minutes.coerceIn(-1, 10080); generation++; running?.cancel()
@@ -61,12 +86,17 @@ object OnlineRotation {
             if (bingMinutes != 0) putString("bing_target", target)
             putLong("bing_next", if (bingMinutes != 0) System.currentTimeMillis() else 0L)
         }
-        if (bingMinutes != 0) scope.launch { checkDue(applyBingNow = true) }
+        scheduleTimer()
+        if (bingMinutes != 0) {
+            val expected = generation
+            scope.launch { if (isBingGenerationCurrent(expected)) checkDue(applyBingNow = true) }
+        }
     }
     fun chooseVideoMinutes(minutes: Int) {
         videoMinutes = minutes.coerceIn(-1, 10080); generation++; running?.cancel()
         if (bingStatus == BingRotationStatus.Loading) bingStatus = BingRotationStatus.Idle
         prefs.edit { putInt("video_minutes", videoMinutes); putLong("video_next", next(videoMinutes)) }
+        scheduleTimer()
         val films = Aerials.all(app)
         if (videoMinutes != 0 && films.isNotEmpty()) {
             val current = if (Wallpapers.selectedId == Wallpapers.LIVE) films.indexOfFirst { it.id == Wallpapers.selectedAerialId } else -1
@@ -78,23 +108,67 @@ object OnlineRotation {
     /** Called only after an explicit user download succeeds. */
     fun markBingApplied(id: String, category: String?, date: String) {
         generation++; running?.cancel()
+        bingStatus = if (bingMinutes != 0) BingRotationStatus.Started else BingRotationStatus.Idle
         prefs.edit {
             putString("bing_target", id)
             if (category != null) putString("bing_category", category)
             putString("bing_last_date", date); putLong("bing_next", next(bingMinutes))
         }
+        scheduleTimer()
     }
     fun isBingGenerationCurrent(expected: Int): Boolean = initialized && expected == generation && bingMinutes != 0
-    fun markVideoApplied() { prefs.edit { putLong("video_next", next(videoMinutes)) } }
+    fun markVideoApplied() {
+        prefs.edit { putLong("video_next", next(videoMinutes)) }
+        scheduleTimer()
+    }
+
+    /** The currently displayed online photo can change even when its rotation timer is off. */
+    internal suspend fun shuffleCurrentPhoto(
+        fetch: (String, String, Boolean, () -> Unit) -> Triple<ByteArray, String, String> = ::fetchNext,
+    ): Boolean {
+        val ticket = Wallpapers.beginBingRequest() ?: return false
+        val expectedGeneration = generation
+        val category = prefs.getString("bing_category", "").orEmpty()
+        val last = prefs.getString("bing_last_date", "").orEmpty()
+        try {
+            val image = kotlinx.coroutines.withTimeoutOrNull(18_000L) {
+                withContext(Dispatchers.IO) {
+                    val operation = kotlinx.coroutines.currentCoroutineContext()
+                    fetch(category, last, false) { operation.ensureActive() }
+                }
+            } ?: return false
+            if (image.third == last) return false
+            val applied = Wallpapers.applyBingCached(image.first, image.second, ticket) { generation == expectedGeneration }
+            if (!applied) return false
+            markBingApplied(Wallpapers.BING_ROTATION, category, image.third)
+            return true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            Log.w("OnlineRotation", "Could not shuffle online photo", e)
+            return false
+        } finally { Wallpapers.finishBingRequest(ticket) }
+    }
     private fun next(minutes: Int) = if (minutes > 0) System.currentTimeMillis() + minutes * 60_000L else 0L
 
     /** Set only when launching an external app, not when opening a Compose panel. */
     fun noteExternalAppOpened() { if (initialized) prefs.edit { putBoolean("return_pending", true) } }
     fun cancelExternalReturn() { if (initialized) prefs.edit { putBoolean("return_pending", false) } }
     fun onHomeReturned() {
-        if (!initialized || !prefs.getBoolean("return_pending", false)) return
+        if (!initialized) return
+        val external = prefs.getBoolean("return_pending", false)
+        // Coroutine delays use uptime; the TV may have slept past a wall-clock deadline.
+        if (!external) {
+            scheduleTimer(checkImmediately = true)
+            return
+        }
         cancelExternalReturn()
-        scope.launch { checkDue(returnedHome = true) }
+        scope.launch {
+            try { checkDue(returnedHome = true) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Log.w("OnlineRotation", "return check failed", e) }
+            finally { scheduleTimer() }
+        }
     }
 
     private suspend fun checkDue(returnedHome: Boolean = false, applyBingNow: Boolean = false) {
@@ -111,8 +185,15 @@ object OnlineRotation {
                     ?: run { bingStatus = BingRotationStatus.Idle; return@launch }
                 try {
                     val result = withContext(Dispatchers.IO) {
-                        runCatching { fetchNext(category, lastDate) }
-                            .onFailure { Log.w("OnlineRotation", "unable to obtain a random image", it) }.getOrNull()
+                        val operation = kotlinx.coroutines.currentCoroutineContext()
+                        try {
+                            fetchNext(category, lastDate) { operation.ensureActive() }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
+                            Log.w("OnlineRotation", "unable to obtain a random image", e)
+                            null
+                        }
                     }
                     if (expectedGeneration != generation || bingMinutes == 0 || Wallpapers.selectedId != target) {
                         if (expectedGeneration == generation) bingStatus = BingRotationStatus.Idle
@@ -142,7 +223,15 @@ object OnlineRotation {
     /** Independent saver fetch: does not select a desktop wallpaper or add to local photos. */
     suspend fun saverPhoto(lastDate: String): Triple<ByteArray, String, String> = withContext(Dispatchers.IO) {
         val coroutine = kotlinx.coroutines.currentCoroutineContext()
-        fetchNext("", lastDate, preferUhd = false, checkActive = { coroutine.ensureActive() })
+        try {
+            fetchNext("", lastDate, preferUhd = false, checkActive = { coroutine.ensureActive() })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            coroutine.ensureActive()
+            DiagLog.i("Bing saver archive: ${e.javaClass.simpleName}; trying Bing daily")
+            bingDailyPhoto(lastDate) { url, limit -> get(url, limit) { coroutine.ensureActive() } }
+        }
     }
 
     private fun get(address: String, maxBytes: Int, checkActive: () -> Unit = {}): ByteArray {

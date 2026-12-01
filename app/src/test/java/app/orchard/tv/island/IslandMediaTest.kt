@@ -52,8 +52,10 @@ class IslandMediaTest {
         val other = MediaController(app, otherSession.sessionToken)
         val chosenShadow = shadowOf(chosen)
         val otherShadow = shadowOf(other)
-        val playing = PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build()
-        val paused = PlaybackState.Builder().setState(PlaybackState.STATE_PAUSED, 0, 0f).build()
+        val actions = PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_SKIP_TO_NEXT
+        fun state(value: Int) = PlaybackState.Builder().setActions(actions).setState(value, 0, 1f).build()
+        val playing = state(PlaybackState.STATE_PLAYING)
+        val paused = state(PlaybackState.STATE_PAUSED)
         val cover = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)
         val song = MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, "Song one")
             .putBitmap(MediaMetadata.METADATA_KEY_ART, cover).build()
@@ -67,8 +69,12 @@ class IslandMediaTest {
         registry.addController(chosen)
         Settings.Secure.putString(app.contentResolver, setting, "other.app/other.app.Listener")
         assertFalse(islandNotificationAccess(app))
-        var track: IslandTrack? = null
-        val observe = launch(start = CoroutineStart.UNDISPATCHED) { islandTracks(app, "music.selected").collect { track = it } }
+        var tracks = emptyList<IslandTrack>()
+        var expanded: MediaSession.Token? = null
+        fun track() = tracks.forIsland(expanded)
+        val observe = launch(start = CoroutineStart.UNDISPATCHED) {
+            islandTracks(app, setOf("music.selected"), android.os.Handler(Looper.getMainLooper())).collect { tracks = it }
+        }
         try {
             yield()
             assertTrue(chosenShadow.callbacks.isEmpty())
@@ -78,8 +84,8 @@ class IslandMediaTest {
             assertTrue(islandNotificationAccess(app))
             assertEquals(1, chosenShadow.callbacks.size)
             assertTrue(otherShadow.callbacks.isEmpty())
-            assertEquals("Song one", track?.title)
-            checkNotNull(checkNotNull(track).art(app, "music.selected")).let {
+            assertEquals("Song one", track()?.title)
+            checkNotNull(checkNotNull(track()).art(app, "music.selected")).let {
                 assertEquals(64, it.width)
                 assertEquals(32, it.height)
             }
@@ -89,20 +95,59 @@ class IslandMediaTest {
             chosenShadow.executeOnMetadataChanged(next)
             shadowOf(Looper.getMainLooper()).idle()
             repeat(3) { yield() }
-            assertEquals("Song two", track?.title)
+            assertEquals("Song two", track()?.title)
 
             chosenShadow.executeOnPlaybackStateChanged(paused)
             shadowOf(Looper.getMainLooper()).idle()
             repeat(3) { yield() }
-            assertNull(track)
+            assertEquals(false, track()?.playing)
+            assertEquals("Song two", track()?.title)
             chosenShadow.executeOnPlaybackStateChanged(playing)
             shadowOf(Looper.getMainLooper()).idle()
             repeat(3) { yield() }
-            assertEquals("Song two", track?.title)
+            assertEquals("Song two", track()?.title)
 
-            setAccess(false)
+            expanded = chosen.sessionToken
+            val shown = checkNotNull(track())
+            assertFalse(shown.send(app, "music.other", MusicCommand.Next))
+            assertFalse(shown.send(app, "music.selected", MusicCommand.Previous))
+            assertTrue(shown.send(app, "music.selected", MusicCommand.Pause))
+            assertEquals(PlaybackState.ACTION_PAUSE, shadowOf(chosen.transportControls).lastPerformedAction)
+            // Some players clear metadata before (not after) reporting the skip/buffering state.
+            chosenShadow.executeOnMetadataChanged(null)
+            shadowOf(Looper.getMainLooper()).idle()
             repeat(3) { yield() }
-            assertNull(track)
+            assertEquals("Song two", track()?.title)
+            assertEquals(shown.revision, track()?.revision)
+            assertNull(tracks.forIsland(null))
+            chosenShadow.setPlaybackState(paused)
+            chosenShadow.executeOnPlaybackStateChanged(paused)
+            shadowOf(Looper.getMainLooper()).idle()
+            repeat(3) { yield() }
+            assertEquals(shown.revision, track()?.revision)
+            assertEquals(false, track()?.playing)
+            assertTrue(checkNotNull(track()).send(app, "music.selected", MusicCommand.Play))
+            assertEquals(PlaybackState.ACTION_PLAY, shadowOf(chosen.transportControls).lastPerformedAction)
+            val buffering = state(PlaybackState.STATE_BUFFERING)
+            chosenShadow.setPlaybackState(buffering)
+            chosenShadow.executeOnPlaybackStateChanged(buffering)
+            chosenShadow.executeOnMetadataChanged(null)
+            shadowOf(Looper.getMainLooper()).idle()
+            repeat(3) { yield() }
+            assertEquals("Song two", track()?.title)
+            assertEquals(0L, track()?.actions)
+            assertEquals(1, chosenShadow.callbacks.size)
+            assertFalse(shown.send(app, "music.selected", MusicCommand.Next))
+            chosenShadow.setPlaybackState(playing)
+            chosenShadow.executeOnPlaybackStateChanged(playing)
+            shadowOf(Looper.getMainLooper()).idle()
+            repeat(3) { yield() }
+            assertTrue(checkNotNull(track()).send(app, "music.selected", MusicCommand.Next))
+            assertEquals(PlaybackState.ACTION_SKIP_TO_NEXT, shadowOf(chosen.transportControls).lastPerformedAction)
+            setAccess(false)
+            assertFalse(shown.send(app, "music.selected", MusicCommand.Next))
+            repeat(3) { yield() }
+            assertNull(track())
             assertTrue(chosenShadow.callbacks.isEmpty())
 
             setAccess(true)
@@ -115,16 +160,60 @@ class IslandMediaTest {
         assertTrue(chosenShadow.callbacks.isEmpty())
     }
 
+    @Test fun closingAPausedPanelSelectsAnotherPlayingSource() = runBlocking {
+        setAccess(true)
+        val registry = shadowOf(app.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager)
+        val sessions = listOf(MediaSession(app, "music"), MediaSession(app, "cast"))
+        val controllers = sessions.map { MediaController(app, it.sessionToken) }
+        val playing = PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build()
+        controllers.forEachIndexed { index, controller ->
+            val shadow = shadowOf(controller)
+            shadow.setPackageName("music.source" + index)
+            shadow.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, "Song $index").build())
+            shadow.setPlaybackState(playing)
+            registry.addController(controller)
+        }
+        var tracks = emptyList<IslandTrack>()
+        val observer = launch(start = CoroutineStart.UNDISPATCHED) { islandTracks(app, setOf("music.source0", "music.source1"), android.os.Handler(Looper.getMainLooper())).collect { tracks = it } }
+        try {
+            repeat(3) { yield() }
+            val pinned = checkNotNull(tracks.forIsland(null)).controller
+            val other = controllers.first { it.sessionToken != pinned.sessionToken }
+            val paused = PlaybackState.Builder().setState(PlaybackState.STATE_PAUSED, 0, 0f).build()
+            shadowOf(pinned).setPlaybackState(paused)
+            shadowOf(pinned).executeOnPlaybackStateChanged(paused)
+            shadowOf(Looper.getMainLooper()).idle()
+            repeat(3) { yield() }
+            assertEquals(pinned.sessionToken, tracks.forIsland(pinned.sessionToken)?.controller?.sessionToken)
+            assertEquals(other.sessionToken, tracks.forIsland(null)?.controller?.sessionToken)
+            assertEquals(1, shadowOf(pinned).callbacks.size)
+            assertEquals(1, shadowOf(other).callbacks.size)
+        } finally {
+            observer.cancelAndJoin()
+            sessions.forEach { it.release() }
+        }
+    }
+
     @Test fun islandIsOffByDefaultAndSourceChoicesPersistIndependently() {
         val preferences = IslandPreferences(app)
         assertFalse(preferences.options.enabled)
-        assertNull(preferences.options.musicPackage)
-        preferences.change { it.copy(enabled = true, musicPackage = "selected.pkg", updates = false) }
+        assertTrue(preferences.options.musicPackages.isEmpty())
+        preferences.change { it.copy(enabled = true, musicPackages = setOf("selected.pkg", "another.pkg"), updates = false) }
         preferences.change { it.copy(enabled = false) }
         val reread = IslandPreferences(app).options
         assertFalse(reread.enabled)
-        assertEquals("selected.pkg", reread.musicPackage)
+        assertEquals(setOf("selected.pkg", "another.pkg"), reread.musicPackages)
         assertFalse(reread.updates)
         assertTrue(reread.transfers)
+    }
+
+    @Test fun legacySourceMigratesAndClearingDoesNotRestoreIt() {
+        val stored = app.getSharedPreferences("desktop_island", Context.MODE_PRIVATE)
+        stored.edit().putString("music_package", "legacy.pkg").apply()
+        val preferences = IslandPreferences(app)
+        assertEquals(setOf("legacy.pkg"), preferences.options.musicPackages)
+        preferences.change { it.copy(musicPackages = emptySet()) }
+        assertTrue(IslandPreferences(app).options.musicPackages.isEmpty())
+        assertFalse(stored.contains("music_package"))
     }
 }

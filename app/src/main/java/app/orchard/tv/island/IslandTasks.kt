@@ -22,6 +22,8 @@ internal data class IslandProgress(
 }
 
 internal fun preferredTask(transfer: IslandProgress?, update: IslandProgress?): IslandProgress? = when {
+    transfer != null && transfer.finishedAt == null -> transfer
+    update != null && update.finishedAt == null -> update
     transfer?.finishedAt != null && update?.finishedAt != null ->
         if (transfer.finishedAt >= update.finishedAt) transfer else update
     transfer?.finishedAt != null -> transfer
@@ -29,33 +31,16 @@ internal fun preferredTask(transfer: IslandProgress?, update: IslandProgress?): 
     else -> transfer ?: update
 }
 
-internal class IslandUpdateProgress {
-    private var downloading = false
-    private var latest: IslandProgress? = null
-
-    fun onDownload(fraction: Float?): IslandProgress {
-        downloading = true
-        return IslandProgress(IslandTask.Update, fraction?.let { (it * 100).toInt().coerceIn(0, 100) })
-            .also { latest = it }
-    }
-
-    fun onReady(now: Long): IslandProgress? {
-        if (downloading) latest = IslandProgress(IslandTask.Update, finishedAt = now)
-        downloading = false
-        return latest
-    }
-
-    fun reset() {
-        downloading = false
-        latest = null
-    }
-}
+internal fun readyIslandResult(readyAt: Long, now: Long): IslandProgress? =
+    IslandProgress(IslandTask.Update, finishedAt = readyAt).takeUnless { it.remaining(now) == 0L }
 
 /** An upload gets a handle only while Home is listening. Handles never survive their observer. */
 internal class IslandTransferEvents(private val now: () -> Long) {
     private class Observer {
         val updates = MutableStateFlow<IslandProgress?>(null)
-        var task: Transfer? = null
+        val active = linkedMapOf<Transfer, IslandProgress>()
+        var result: IslandProgress? = null
+        fun publish() { updates.value = active.values.lastOrNull() ?: result }
     }
 
     private var observer: Observer? = null
@@ -76,22 +61,24 @@ internal class IslandTransferEvents(private val now: () -> Long) {
     fun begin(task: IslandTask): Transfer? {
         val current = observer ?: return null
         return Transfer(this, task).also {
-            current.task = it
-            current.updates.value = IslandProgress(task)
+            current.active[it] = IslandProgress(task)
+            current.publish()
         }
     }
 
     @Synchronized
     private fun progress(transfer: Transfer, percent: Int?) {
-        val current = observer?.takeIf { it.task === transfer } ?: return
-        current.updates.value = IslandProgress(transfer.task, percent?.coerceIn(0, 100))
+        val current = observer?.takeIf { transfer in it.active } ?: return
+        current.active[transfer] = IslandProgress(transfer.task, percent?.coerceIn(0, 100))
+        current.publish()
     }
 
     @Synchronized
     private fun finish(transfer: Transfer, saved: Boolean) {
-        val current = observer?.takeIf { it.task === transfer } ?: return
-        current.task = null
-        current.updates.value = if (saved) IslandProgress(transfer.task, finishedAt = now()) else null
+        val current = observer ?: return
+        if (current.active.remove(transfer) == null) return
+        if (saved) current.result = IslandProgress(transfer.task, finishedAt = now())
+        current.publish()
     }
 
     class Transfer internal constructor(
@@ -106,15 +93,17 @@ internal class IslandTransferEvents(private val now: () -> Long) {
                 private var received = 0L
                 private var lastReport = Long.MIN_VALUE
 
-                override fun read(): Int = input.read().also { if (it != -1) report(1) }
+                override fun read(): Int = input.read().also { if (it != -1) report(1L) }
 
                 override fun read(bytes: ByteArray, offset: Int, count: Int): Int =
-                    input.read(bytes, offset, count).also { if (it > 0) report(it) }
+                    input.read(bytes, offset, count).also { if (it > 0) report(it.toLong()) }
 
-                private fun report(count: Int) {
+                override fun skip(n: Long): Long = input.skip(n).also { if (it > 0L) report(it) }
+
+                private fun report(count: Long) {
                     received += count
                     val now = owner.now()
-                    if (lastReport == Long.MIN_VALUE || now - lastReport >= 300L) {
+                    if (received >= length || lastReport == Long.MIN_VALUE || now - lastReport >= 300L) {
                         lastReport = now
                         owner.progress(this@Transfer, (received.coerceAtMost(length) * 100 / length).toInt())
                     }

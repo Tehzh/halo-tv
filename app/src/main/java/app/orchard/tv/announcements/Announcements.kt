@@ -40,13 +40,18 @@ object Announcements {
         val now = System.currentTimeMillis()
         return notices.asSequence().filter { AnnouncementPolicy.applies(it, variant, version, code, now) }
     }
+    fun available(): RemoteAnnouncement? = eligible().firstOrNull()
     fun contains(n: RemoteAnnouncement): Boolean = eligible().any { it.key == n.key }
-    /** Completed revisions are no longer actionable, including in Control Center. */
+    /** Acknowledgement applies to a single revision across restarts. */
     fun latest(): RemoteAnnouncement? = unread()
     fun unread(): RemoteAnnouncement? = eligible().firstOrNull { prefs?.contains("read:${it.key}") != true }
-    fun popup(): RemoteAnnouncement? = eligible().firstOrNull {
-        it.important && prefs?.contains("read:${it.key}") != true && it.key !in presented &&
-            System.currentTimeMillis() >= (prefs?.getLong("later:${it.key}", 0L) ?: 0L)
+    fun popup(): RemoteAnnouncement? {
+        val now = System.currentTimeMillis()
+        // Both kinds use the home popup. The feed already orders important notices first.
+        return eligible().firstOrNull {
+            it.key !in presented && prefs?.contains("read:${it.key}") != true &&
+                now >= (prefs?.getLong("later:${it.key}", 0L) ?: 0L)
+        }
     }
     fun presented(n: RemoteAnnouncement) { presented.add(n.key) }
     fun acknowledge(n: RemoteAnnouncement) {
@@ -74,6 +79,12 @@ object Announcements {
         val age = wall - p.getLong("checked_at", 0L)
         if (!force && age in 0 until maxAgeMs) return
         if (!force && !networkCameUp && SystemClock.elapsedRealtime() - lastAttempt < AnnouncementPolicy.RETRY_MS) return
+        val failures = p.getInt("failed_attempts", 0).coerceIn(0, 6)
+        if (!force && failures > 0) {
+            val last = p.getLong("failure_at", 0L)
+            val wait = (AnnouncementPolicy.RETRY_MS shl (failures - 1)).coerceAtMost(AnnouncementPolicy.CHECK_MS)
+            if (wall - last in 0 until wait) return
+        }
         lastAttempt = SystemClock.elapsedRealtime(); checking = true
         Thread({
             val result = runCatching { read(WEBSITE_FEED) }.recoverCatching { read(GITHUB_FEED) }
@@ -81,6 +92,8 @@ object Announcements {
                 checking = false
                 result.onSuccess { (text, fresh) ->
                     acceptFeed(text, fresh)
+                }.onFailure {
+                    p.edit().putLong("failure_at", System.currentTimeMillis()).putInt("failed_attempts", (failures + 1).coerceAtMost(6)).apply()
                 }
                 // Offline, absent or malformed feeds are silent; the last valid cache remains.
             }
@@ -92,13 +105,13 @@ object Announcements {
         val differs = fresh != notices
         notices = fresh
         presented.retainAll(fresh.map { it.key }.toSet())
-        prefs?.edit()?.putString("feed", text)?.putLong("checked_at", System.currentTimeMillis())?.apply()
+        prefs?.edit()?.remove("failure_at")?.remove("failed_attempts")?.putString("feed", text)?.putLong("checked_at", System.currentTimeMillis())?.apply()
         if (differs) changed()
     }
 
     private fun read(initial: String): Pair<String, List<RemoteAnnouncement>> {
         var url = initial
-        repeat(3) {
+        repeat(4) {
             require(AnnouncementPolicy.trustedFeed(url))
             val c = app.orchard.tv.system.CompatibleHttp.open(url)
             c.instanceFollowRedirects = false

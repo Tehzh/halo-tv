@@ -45,4 +45,9 @@ class AnnouncementFeedTest {
         assertNull(AnnouncementFeed.parse(feed(""", "detailsUrl":"https://evil.example/update.apk"""" )).single().detailsUrl)
         assertEquals("https://halo-tv.pages.dev/migration", AnnouncementFeed.parse(feed(""", "detailsUrl":"https://halo-tv.pages.dev/migration"""" )).single().detailsUrl)
     }
+    @Test fun malformedItemDoesNotHideAValidNotice() {
+        val valid = feed().substringAfter("[").substringBeforeLast("]")
+        val text = """{"schema":1,"enabled":true,"announcements":[{"id":"bad"},$valid]}"""
+        assertEquals("migration", AnnouncementFeed.parse(text).single().id)
+    }
 }

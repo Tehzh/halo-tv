@@ -11,7 +11,7 @@
     <string name="island_access">Notification access</string>
     <string name="island_access_on">Allowed</string>
     <string name="island_access_off">Not allowed</string>
-    <string name="island_access_hint">Allow notification access for HaloTV to show playback from your selected music app. Apps without a compatible media session will not appear.</string>
+    <string name="island_access_hint">Allow notification access for HaloTV to show playback from the music apps you selected. Each app needs a compatible media session.</string>
     <string name="island_access_manual">Open the TV settings and look for Notification access under Special app access. If your TV has no such setting, music will stay hidden.</string>
     <string name="island_transfers">Phone media transfers</string>
     <string name="island_updates">Update downloads</string>
@@ -26,4 +26,7 @@
     <string name="island_position_center">Top center</string>
     <string name="island_position_right">Top right</string>
     <string name="island_position_left">Lower left</string>
+    <string name="island_sources_selected">%1$d apps selected</string>
+    <string name="island_sources_hint">Choose one or more apps. Music that is playing appears first.</string>
+    <string name="island_sources_done">Done</string>
 </resources>

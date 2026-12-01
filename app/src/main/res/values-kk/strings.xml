@@ -1,7 +1,9 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
     <string name="st_device_capacity">Жад және сақтау орны</string>
-    <string name="st_device_capacity_hint">Сағаттың астында қолжетімді жедел жад пен ішкі сақтау орнын көрсету.</string>
+    <string name="st_device_capacity_hint">Бос жад, сақтау орны және HaloTV фондық жадының соңғы өлшемі.</string>
+    <string name="home_background_memory">HaloTV фондық жады: %1$s</string>
+    <string name="home_memory_pending">өлшенбеген</string>
     <string name="home_device_capacity">Жедел жад бос %1$s · Сақтау орны бос %2$s</string>
 
     <string name="guard_name">Halo TV Home Guard</string>
@@ -153,13 +155,13 @@
     <string name="st_plate_none">Жоқ</string>
     <string name="st_sounds">Дыбыстар</string>
     <string name="st_sounds_hint">Фокус жылжығанда, таңдағанда және «Артқа» басқанда дыбыс шығады, Apple TV сияқты.</string>
-    <string name="st_sounds_tv_hint">Теледидардың өз түйме дыбыстары, мәзірлеріндегідей. Теледидар параметрлерінде өшірулі болса, дыбыс болмайды: онда Halo TV таңдаңыз.</string>
-    <string name="st_sounds_tv">ТД</string>
-    <string name="st_sounds_aerial">Halo TV</string>
+    <string name="st_sounds_tv_hint">Теледидардың өз түйме дыбыстары, мәзірлеріндегідей. Теледидар параметрлерінде өшірулі болса, дыбыс болмайды: онда Анық таңдаңыз.</string>
+    <string name="st_sounds_tv">Жүйелік</string>
+    <string name="st_sounds_aerial">Анық</string>
     <string name="st_on">Қосулы</string>
     <string name="st_off">Өшірулі</string>
     <string name="st_hidden_apps">Жасырын қолданбалар</string>
-    <string name="st_hidden_apps_hint">Басты экраннан жасырылған қолданбалар қайтару үшін осында сақталады. Ата-аналық PIN-код орнатылған болса, алдымен сол сұралады.</string>
+    <string name="st_hidden_apps_hint">Басты экраннан жасырылған қолданбаларды осы жерден қайтара аласыз.</string>
     <string name="st_home_lock">Экранды бекіту</string>
     <string name="st_home_lock_hint">Қосулы болса, қолданбада OK түймесін басып тұру немесе «Мәзір» мәзірді ашпайды, сондықтан қолданбаларды байқаусызда жылжыту, жасыру не жою мүмкін емес. Ата-ана PIN коды болса, өшіру үшін PIN керек.</string>
     <string name="home_locked_notice">Экран бекітілген. Қолданбаларды реттеу үшін «Жекелендіру» бөлімінде «Экранды бекіту» параметрін өшіріңіз.</string>
@@ -179,7 +181,7 @@
     <string name="cc_inputs_list">Тізімде көрсету</string>
     <string name="cc_inputs_list_hint">Теледидарда жоқ немесе пайдаланбайтын көздерден белгіні алыңыз. Олар тізімнен және басты экраннан жоғалады.</string>
     <string name="cc_inputs_cec">Құрылғы қосылғанда ауысу</string>
-    <string name="cc_inputs_cec_hint">Консоль немесе приставка HDMI-CEC арқылы қосылғанда (One Touch Play), теледидар оның көзіне ауысады, өзінің басты экраны сияқты. Әр теледидар бұл туралы хабарламайды; Amlogic теледидарлары (көптеген Xiaomi) хабарлайды.</string>
+    <string name="cc_inputs_cec_hint">Консоль немесе приставка HDMI-CEC арқылы қосылғанда (One Touch Play), теледидар оның көзіне ауысады, өзінің басты экраны сияқты. Әр теледидар бұл туралы хабарламайды; Amlogic теледидарлары (көптеген Xiaomi) хабарлайды, ал Whaley теледидарларында бұл Aerial басты экраны ашық тұрғанда жұмыс істейді.</string>
     <string name="cc_inputs_pin">Басты экранда көрсету (кез келген саны)</string>
     <string name="cc_inputs_boot">Теледидар қосылғанда (біреу)</string>
     <string name="cc_inputs_boot_none">Ештеңе, Halo TV-де қалу</string>
@@ -215,7 +217,7 @@
     <string name="st_pin">Ата-аналық PIN-код</string>
     <string name="st_pin_off">Өшірулі</string>
     <string name="st_pin_on">Қосулы</string>
-    <string name="st_pin_hint">Теледидар параметрлерін ашар алдында және жасырын қолданбаларды қайтарар алдында сұралады.</string>
+    <string name="st_pin_hint">Ата-аналық PIN-код орнатылса, HaloTV арқылы теледидардың жүйелік параметрлерін ашқан сайын сол код сұралады. Бұл балалардың HaloTV қолданбасын жүйелік параметрлер арқылы жоюына жол бермеуге көмектеседі.</string>
     <string name="pin_enter">PIN-кодты енгізіңіз</string>
     <string name="pin_enter_hint">Сандық пернелерді немесе төмендегі пернетақтаны пайдаланыңыз.</string>
     <string name="pin_create">PIN-код таңдаңыз</string>
@@ -283,7 +285,7 @@
     <string name="donate_subtitle">Halo TV әзірлеушісін қолдаңыз</string>
     <string name="donate_description">Halo TV қолданғаныңызға рақмет. Қолдауыңыз жобаны дамытуға көмектеседі.</string>
     <string name="donate_hint">Қолдау ерікті, сома өз қалауыңызша. Барлық функциялар тегін.</string>
-    <string name="donate_wechat">WeChat Pay</string>
+    <string name="donate_wechat">WeChat арқылы қолдау</string>
     <string name="donate_alipay">Alipay</string>
     <string name="donate_close">Жабу</string>
     <string name="donate_back">Жабу үшін Артқа басыңыз</string>
@@ -293,7 +295,7 @@
     <string name="guard_turn_off_hint">Home Guard және оның автоматты қалпына келуін тоқтатады. Басты экранды жүйе баптауларында өзгертіңіз.</string>
     <string name="cc_system_settings">Жүйе баптаулары</string>
     <string name="cc_halo_settings">Halo TV баптаулары</string>
-    <string name="halo_notice_title">Halo TV туралы мәлімдеме</string>
+    <string name="halo_notice_title">HaloTV туралы</string>
     <string name="halo_notice_body">Halo TV Aerial авторының туындысы немесе ресми нұсқасы емес. Бұл жоба pengchujin/aerial-tv ашық жобасына (https://github.com/pengchujin/aerial-tv) негізделген, оны Null_ әзірлеп жариялаған. Aerial жобасының атауы, коды және лицензиялары тиісті құқық иелеріне тиесілі. Жоба Aerial авторымен, Apple компаниясымен немесе теледидар өндірушілерімен байланысты емес және олар мақұлдамаған.</string>
     <string name="halo_notice_close">Жабу</string>
     <string name="halo_notice_back">Жабу үшін Артқа түймесін басыңыз</string>
@@ -316,9 +318,11 @@
     <string name="category_static">Статикалық тұсқағаз</string>
     <string name="category_dynamic">Жанды тұсқағаз</string>
     <string name="category_saver">Экран сақтағыш</string>
-    <string name="focus_liquid_slide">Сұйық сырғу</string>
+    <string name="focus_liquid_slide">Жиексіз әйнек</string>
     <string name="sound_soft">Жұмсақ</string>
-    <string name="sound_crystal">Сыңғыр</string>
+    <string name="sound_wood">Ағаш үні</string>
+    <string name="sound_pop">Жеңіл шерту</string>
+    <string name="sound_bell">Қоңырау</string>
     <string name="settings_preview_title">Алдын ала қарау</string>
     <string name="settings_preview_hint">Үлгі · шартты белгішелер</string>
     <string name="wallpaper_hold_manage">Жүктелген тұсқағазды қарау немесе жою үшін OK түймесін ұстап тұрыңыз</string>
@@ -555,6 +559,13 @@
 WeChat: scan code  ·  Email: 1227888560@qq.com</string>
     <string name="halo_contact_heading_email">Contact: WeChat / Douyin / Xiaohongshu · 1227888560@qq.com</string>
     <string name="aerial_source_about">Videos from Apple; thumbnail catalogue references Aerial Views (https://github.com/theothernt/AerialViews). Rights belong to their respective owners.</string>
+    <string name="family_session_action">Көру уақыты біткенде</string>
+    <string name="family_session_quiz">Сұрақтарға жауап беру</string>
+    <string name="family_session_rest">Үзіліс жасау</string>
+    <string name="family_session_minutes">Көру ұзақтығы (минут)</string>
+    <string name="family_rest_minutes">Үзіліс ұзақтығы (минут)</string>
+    <string name="kids_minutes_range">1–%d минут енгізіңіз.</string>
+    <string name="weather_current_temperature">Қазір %1$d °C</string>
     <string name="quiz_interval">Quiz interval (minutes)</string>
     <string name="elder_reminder">Rest reminder (minutes)</string>
     <string name="quiz_reward_max">Maximum reward (minutes)</string>
@@ -639,7 +650,7 @@ WeChat: scan code  ·  Email: 1227888560@qq.com</string>
     <string name="halo_guard_restore_missing">Автоқалпына келтіруге рұқсат жоқ. Арнайы мүмкіндіктерді қосыңыз; қорғау өшсе, QR нұсқаулығымен ADB рұқсатын беріңіз.</string>
     <string name="halo_guard_repair">Қорғауды қайта қосу</string>
     <string name="halo_guard_restricted">Қолданба ақпараты: шектеулі параметрлерді тексеру</string>
-    <string name="focus_classic_glass_slide">Классикалық әйнек</string>
+    <string name="focus_classic_glass_slide">Жиекті әйнек</string>
     <string name="flip_seconds_style">Секундтар көрінісі</string>
     <string name="flip_seconds_numeric">Секунд сандары</string>
     <string name="flip_seconds_colon">Жыпылықтайтын қос нүкте</string>
@@ -679,4 +690,11 @@ WeChat: scan code  ·  Email: 1227888560@qq.com</string>
     <string name="a11y_delete">Жою</string>
     <string name="aerial_quality_4k_trial">4K SDR сынау</string>
     <string name="aerial_quality_4k_trial_hint">Бұл құрылғыда авто режим 1080p пайдаланады. 4K SDR режимін қолмен сынауға болады. Сәтсіз болса, 1080p қосылады.</string>
+    <string name="quiz_daily_limit">Жауап беріп көруді жалғастырудың күндік саны</string>
+    <string name="quiz_daily_limit_count">%1$d рет</string>
+    <string name="quiz_daily_limit_used">Бүгін жауап беріп көруді жалғастыру мүмкіндіктері таусылды</string>
+    <string name="quiz_daily_limit_parent">Шектеуді өзгерту немесе көруге рұқсат беру үшін ата-анаңыздан PIN кодын енгізуді сұраңыз.</string>
+    <string name="phone_rotate_link">Сілтемені жаңарту</string>
+    <string name="pin_cooldown">Тым көп әрекет. Кейін қайталаңыз.</string>
+    <string name="weather_unknown">Ауа райы белгісіз</string>
 </resources>

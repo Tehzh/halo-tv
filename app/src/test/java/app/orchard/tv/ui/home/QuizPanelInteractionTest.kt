@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.Button
 import app.orchard.tv.settings.AerialSettings
 import app.orchard.tv.settings.Restricted
+import app.orchard.tv.system.DirectionalKeyFilter
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -53,6 +54,58 @@ class QuizPanelInteractionTest {
     }
     private fun click(tag: String) { v(tag).requestFocus(); key(KeyEvent.KEYCODE_DPAD_CENTER) }
 
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun aFullLengthFamilyPromptAndAnswerFitTheirTwoLines() {
+        val activity = host.get()
+        val prefix = "W".repeat(55)
+        val answer = "W".repeat(17) + "X"
+        val rows = (1..5).joinToString(",") { """{"prompt":"$prefix$it","options":["no","$answer"],"answer":1}""" }
+        val result = ParentQuizStore.manage(activity,mapOf("action" to "save","revision" to "0","enabled" to "1",
+            "selected" to "0","banks" to """[{"name":"test","questions":[$rows]}]"""))
+        assertEquals(1L,result.getLong("revision"))
+        quiz = QuizPanel(activity, {}, {})
+        activity.setContentView(quiz)
+        layout()
+        fun labels(v: View): List<android.widget.TextView> = when(v) {
+            is android.widget.TextView -> listOf(v)
+            is android.view.ViewGroup -> (0 until v.childCount).flatMap { labels(v.getChildAt(it)) }
+            else -> emptyList()
+        }
+        val visible = labels(quiz).filter { it.text.startsWith(prefix) || it.text.toString() == answer }
+        assertEquals(2,visible.size)
+        for (label in visible) {
+            val lines = label.layout
+            assertTrue(lines.lineCount in 1..2)
+            assertEquals(label.text.length,lines.getLineEnd(lines.lineCount-1))
+            assertEquals(0,lines.getEllipsisCount(lines.lineCount-1))
+            assertTrue(lines.height <= label.height)
+        }
+    }
+
+    @Test fun remoteCompletesTheActiveFamilyBankEvenIfThePhoneTurnsItOffMidRound() {
+        val activity = host.get()
+        val questions = (1..5).joinToString(",") { """{"prompt":"家庭题$it","options":["甲","乙","丙"],"answer":1}""" }
+        val fields = mapOf("action" to "save","revision" to "0","enabled" to "1","selected" to "0",
+            "banks" to """[{"name":"孩子","questions":[$questions]}]""")
+        assertEquals(1L, ParentQuizStore.manage(activity, fields).getLong("revision"))
+        var minutes = 0
+        quiz = QuizPanel(activity, { minutes += it }, { parentCount++ })
+        activity.setContentView(quiz)
+        layout()
+        repeat(5) { n ->
+            val correct = (0..2).single { v("answer-$it").contentDescription.toString().endsWith(" 乙") }
+            click("answer-$correct")
+            click("submit")
+            layout()
+            if (n == 0) assertEquals(2L, ParentQuizStore.manage(activity,
+                fields + mapOf("revision" to "1","enabled" to "0")).getLong("revision"))
+        }
+        click("submit")
+        assertEquals(10, minutes)
+        click("submit")
+        assertEquals(10, minutes)
+    }
+
     @Test fun remoteCanSubmitAndReachParentOnEveryQuestion() {
         repeat(5) {
             val options = (0..3).mapNotNull { n -> quiz.findViewWithTag<View>("answer-$n") }
@@ -80,6 +133,26 @@ class QuizPanelInteractionTest {
         submit.requestFocus()
         assertEquals(0xffffe6a6.toInt(), (submit.background.current as GradientDrawable).color!!.defaultColor)
         assertEquals(0xff30234f.toInt(), submit.currentTextColor)
+    }
+
+    @Test fun standaloneOverlayKeypadMovesOncePerNoisyPress() {
+        val activity = host.get()
+        quiz = QuizPanel(activity, {}, {}, DirectionalKeyFilter(400, 75))
+        activity.setContentView(quiz)
+        quiz.showParentPin {}
+        layout()
+        assertSame(v("pin-1"), quiz.findFocus())
+        fun event(down: Long, at: Long, action: Int) {
+            quiz.dispatchKeyEvent(KeyEvent(down, at, action, KeyEvent.KEYCODE_DPAD_RIGHT, 0))
+        }
+        event(100, 100, KeyEvent.ACTION_DOWN)
+        event(100, 105, KeyEvent.ACTION_DOWN)
+        event(100, 115, KeyEvent.ACTION_UP)
+        event(120, 120, KeyEvent.ACTION_DOWN)
+        event(120, 127, KeyEvent.ACTION_UP)
+        assertSame(v("pin-2"), quiz.findFocus())
+        event(200, 200, KeyEvent.ACTION_DOWN)
+        assertSame(v("pin-3"), quiz.findFocus())
     }
 
     @Test fun navigationStaysInsideTheQuizAtEveryOuterEdge() {

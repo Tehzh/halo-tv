@@ -50,7 +50,10 @@ class BootReceiver : BroadcastReceiver() {
         val restoredAt = SystemClock.elapsedRealtime()
 
         if (action == Intent.ACTION_LOCKED_BOOT_COMPLETED) return
-        if (action == Intent.ACTION_MY_PACKAGE_REPLACED) app.orchard.tv.update.UpdateReturn.returnHome(context)
+        if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            app.orchard.tv.update.LegacyInstallerFile.afterReplacement(context)
+            app.orchard.tv.update.UpdateReturn.returnHome(context)
+        }
         GuardSetup.rescanIfMissing(context)
         if (action == Intent.ACTION_MY_PACKAGE_REPLACED || action == Intent.ACTION_USER_UNLOCKED) {
             // Repair the service after update/unlock without pulling the viewer out of an app.

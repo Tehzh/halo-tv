@@ -27,4 +27,8 @@
     <string name="lite_guard_off">桌面守护 · 已关闭</string>
     <string name="lite_guard_waiting">桌面守护 · 已授权，服务未连接</string>
     <string name="lite_guard_connected">桌面守护 · 服务已连接</string>
+    <string name="lite_shortcuts">桌面快捷栏</string>
+    <string name="lite_shortcuts_hint">最多选 3 项。取消一项后可添加其他快捷方式。</string>
+    <string name="lite_shuffle_wallpaper">更换壁纸</string>
+    <string name="lite_shuffle_unavailable">当前分组没有其他壁纸可换。</string>
 </resources>

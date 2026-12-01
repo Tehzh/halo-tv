@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# This is the retained upstream Aerial workflow. HaloTV has a distinct package and launcher guard.
+if [ "${HALO_USE_UPSTREAM_AERIAL:-}" != "1" ]; then
+    echo "这是上游 Aerial 脚本。HaloTV 安装请看 README.md；独立版守护诊断请用 tools/halo-guard.sh。" >&2
+    exit 2
+fi
 # One-line installer for people without a checkout: fetches tools/install.sh (and the TCL helper)
 # and runs it with the APK from the latest release. aerial.qust.me serves this file as /install.sh,
 # with copies of the scripts and APKs (tools/deploy-site.sh), since GitHub is slow or blocked in China;

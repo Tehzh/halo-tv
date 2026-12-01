@@ -11,6 +11,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
@@ -88,12 +90,12 @@ fun PinPad(visible: Boolean, mode: PinMode?, onDone: () -> Unit, onCancel: () ->
         modifier = Modifier.fillMaxSize(),
     ) {
         // Each opening starts empty: the panel leaves composition while hidden.
-        shown?.let { PinPanel(it, onDone, onCancel, shownFixedFrost) }
+        shown?.let { PinPanel(it, onDone, onCancel, shownFixedFrost, interactive = visible) }
     }
 }
 
 @Composable
-private fun PinPanel(mode: PinMode, onDone: () -> Unit, onCancel: () -> Unit, fixedFrost: Boolean) {
+private fun PinPanel(mode: PinMode, onDone: () -> Unit, onCancel: () -> Unit, fixedFrost: Boolean, interactive: Boolean) {
     var entered by remember { mutableStateOf("") }
     var first by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<Int?>(null) }
@@ -102,7 +104,8 @@ private fun PinPanel(mode: PinMode, onDone: () -> Unit, onCancel: () -> Unit, fi
     val one = remember { FocusRequester() }
     val choice = remember { FocusRequester() }
     val pad = remember { FocusRequester() }
-    LaunchedEffect(arrows) {
+    LaunchedEffect(arrows, interactive) {
+        if (!interactive) return@LaunchedEffect
         withFrameNanos { }
         runCatching {
             when (arrows) {
@@ -115,8 +118,8 @@ private fun PinPanel(mode: PinMode, onDone: () -> Unit, onCancel: () -> Unit, fi
 
     fun complete(pin: String) {
         when (mode) {
-            PinMode.Unlock -> if (AerialSettings.unlock(pin)) onDone() else error = R.string.pin_wrong
-            PinMode.Verify -> if (AerialSettings.pinMatches(pin)) onDone() else error = R.string.pin_wrong
+            PinMode.Unlock -> if (AerialSettings.unlock(pin)) onDone() else error = AerialSettings.pinError()
+            PinMode.Verify -> if (AerialSettings.pinMatches(pin)) onDone() else error = AerialSettings.pinError()
             PinMode.Create -> when (val earlier = first) {
                 null -> { first = pin; error = null }
                 pin -> { AerialSettings.choosePin(pin, arrows = arrows == true); onDone() }
@@ -179,6 +182,11 @@ private fun PinPanel(mode: PinMode, onDone: () -> Unit, onCancel: () -> Unit, fi
         Column(
             Modifier
                 .consumeTaps()
+                // The arrows stay among the keys: what lies under the panel can be focused too, and
+                // was nearer than 8 for 5, 7 and 9, so focus went out of sight and a second press
+                // was needed (Hisense E7Q, Android 14, leaving Kids mode, issue #1766).
+                .focusProperties { onExit = { if (interactive) cancelFocusChange() } }
+                .focusGroup()
                 .then(if (fixedFrost) Modifier.settingsFrost(28.dp) else Modifier.liquidGlass(28.dp, translucent = true))
                 .padding(horizontal = 36.dp, vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

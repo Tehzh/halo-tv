@@ -8,10 +8,15 @@ internal class KidsDelivery {
     private var attempts = 0
     private var reminded = false
     private var requestedHome = false
+    class QuizTarget(val pkg: String?, val deadlineWall: Long, val deadlineElapsed: Long)
+    private var pauseScheduled = false
+    private var quizTarget: QuizTarget? = null
     var state = "not_due"
         private set
 
-    fun clear(state: String) {
+    fun clear(state: String, target: QuizTarget? = null) {
+        quizTarget = target
+        pauseScheduled = false
         access = null
         next = 0L
         attempts = 0
@@ -21,6 +26,7 @@ internal class KidsDelivery {
     }
 
     fun home() {
+        quizTarget = null
         access = null
         next = 0L
         attempts = 0
@@ -28,6 +34,7 @@ internal class KidsDelivery {
     }
 
     fun suspended() {
+        quizTarget = null
         access = null
         next = 0L
         attempts = 0
@@ -38,7 +45,15 @@ internal class KidsDelivery {
     fun attempt(
         now: Long, current: Access, quiz: Boolean, visible: Boolean,
         overlay: () -> String, launch: () -> String, remind: () -> String,
+        pause: (QuizTarget, () -> Boolean) -> Unit = { _, _ -> },
     ) {
+        val target = quizTarget
+        if (quiz && target != null && !pauseScheduled &&
+            (current.binding != 0 || current.overlay || current.launch)) {
+            // One interruption for the lock, even if the first window fails and Home is needed.
+            pauseScheduled = true
+            pause(target) { quizTarget === target }
+        }
         if (visible) { state = "overlay_attached"; return }
         if (access != current) {
             access = current
@@ -72,6 +87,9 @@ internal class KidsDelivery {
 
 internal fun quizWindowAccepted(route: String): Boolean =
     route.startsWith("attached:") || route.startsWith("pending:")
+
+internal fun isNewTimedRest(until: Long, previousUntil: Long, viewingInFront: Boolean, watchedMs: Long): Boolean =
+    until in 1L until Long.MAX_VALUE && until != previousUntil && viewingInFront && watchedMs > 0
 
 internal fun watchedSinceLastTick(previouslyWatching: Boolean, intervalMs: Long, longestTick: Long): Long =
     if (previouslyWatching && intervalMs in 1..longestTick) intervalMs else 0L

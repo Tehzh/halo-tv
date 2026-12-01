@@ -5,7 +5,9 @@
     <string name="aerial_library_choose">请选择视频预览</string>
     <string name="aerial_library_rotate">航拍视频自动轮播</string>
     <string name="st_device_capacity">运存和存储信息</string>
-    <string name="st_device_capacity_hint">在桌面时钟下方显示可用运存和内部存储空间。</string>
+    <string name="st_device_capacity_hint">显示剩余运存、存储和 HaloTV 上次在后台时的内存占用。</string>
+    <string name="home_background_memory">HaloTV 上次后台占用 %1$s</string>
+    <string name="home_memory_pending">待采样</string>
     <string name="home_device_capacity">运存剩余 %1$s · 存储剩余 %2$s</string>
 
     <string name="guard_name">Halo TV 桌面守护</string>
@@ -153,18 +155,18 @@
     <string name="st_home_one_row">单排</string>
     <string name="st_home_layout_hint">单排：只显示第一排，放在屏幕下方，露出更多壁纸，比如家庭合照。双排：下面露出第二排。按下键看其余 App。</string>
     <string name="st_plate">第一排底板</string>
-    <string name="st_plate_hint">第一排下面垫一块磨砂玻璃，像 Apple TV 一样；或者让 App 直接放在壁纸上。</string>
-    <string name="st_plate_glass">磨砂玻璃</string>
+    <string name="st_plate_hint">为第一排应用选择磨砂效果、通透效果，或让应用直接显示在壁纸上。</string>
+    <string name="st_plate_glass">磨砂效果</string>
     <string name="st_plate_none">不显示</string>
     <string name="st_sounds">按键声音</string>
     <string name="st_sounds_hint">移动焦点、确认、返回时发出声音，像 Apple TV 一样。</string>
-    <string name="st_sounds_tv_hint">用电视系统自带的按键音，和电视菜单里一样。电视设置里关了按键音时不会响，这时请选「Halo TV」。</string>
-    <string name="st_sounds_tv">电视</string>
-    <string name="st_sounds_aerial">Halo TV</string>
+    <string name="st_sounds_tv_hint">用电视系统自带的按键音，和电视菜单里一样。电视设置里关了按键音时不会响，这时请选「清脆」。</string>
+    <string name="st_sounds_tv">原声</string>
+    <string name="st_sounds_aerial">清脆</string>
     <string name="st_on">开</string>
     <string name="st_off">关</string>
     <string name="st_hidden_apps">隐藏的 App</string>
-    <string name="st_hidden_apps_hint">从主屏幕隐藏的 App 在这里，可以放回主屏幕。设了家长密码时要先输入密码。</string>
+    <string name="st_hidden_apps_hint">从主屏幕隐藏的 App 都在这里，可以放回主屏幕。</string>
     <string name="st_home_lock">锁定主屏幕</string>
     <string name="st_home_lock_hint">开启后，长按 App 或按菜单键不再弹出整理菜单，App 不会被误移动、隐藏或卸载。设了家长密码时，关闭要输入密码。</string>
     <string name="home_locked_notice">主屏幕已锁定。要整理 App，在个性化里关闭「锁定主屏幕」。</string>
@@ -184,7 +186,7 @@
     <string name="cc_inputs_list">在列表里显示</string>
     <string name="cc_inputs_list_hint">电视列出了实际没有的接口，或者用不到的，可以去掉勾，它们就不再出现在信号源列表和主屏幕上。</string>
     <string name="cc_inputs_cec">外接设备开机时切过去</string>
-    <string name="cc_inputs_cec_hint">游戏机、盒子通过 HDMI-CEC 开机（一键播放）时，电视切到它所在的信号源，和电视原来的桌面一样。不是每台电视都会通知，Amlogic 芯片的电视（很多小米机型）会。</string>
+    <string name="cc_inputs_cec_hint">游戏机、盒子通过 HDMI-CEC 开机（一键播放）时，电视切到它所在的信号源，和电视原来的桌面一样。不是每台电视都会通知，Amlogic 芯片的电视（很多小米机型）会；微鲸电视在停在 Aerial 首页时也能切过去。</string>
     <string name="cc_inputs_pin">显示在主屏幕（可多选）</string>
     <string name="cc_inputs_boot">开机时打开（选一个）</string>
     <string name="cc_inputs_boot_none">不打开，停在 Halo TV</string>
@@ -220,7 +222,7 @@
     <string name="st_pin">家长密码</string>
     <string name="st_pin_off">关闭</string>
     <string name="st_pin_on">开启</string>
-    <string name="st_pin_hint">打开电视设置、把隐藏的 App 加回来之前，要先输入密码。</string>
+    <string name="st_pin_hint">设置家长密码后，从 HaloTV 进入电视系统设置时都需要验证密码，防止儿童从这个入口进入系统设置卸载 HaloTV。</string>
     <string name="pin_enter">输入密码</string>
     <string name="pin_enter_hint">用遥控器的数字键，或下面的键盘。</string>
     <string name="pin_create">设置密码</string>
@@ -288,7 +290,7 @@
     <string name="donate_subtitle">请维护者喝杯咖啡</string>
     <string name="donate_description">感谢你喜欢 Halo TV。你的支持将帮助我持续优化和维护。</string>
     <string name="donate_hint">自愿支持，金额随心，不影响任何功能使用。</string>
-    <string name="donate_wechat">微信</string>
+    <string name="donate_wechat">微信赞赏</string>
     <string name="donate_alipay">支付宝</string>
     <string name="donate_close">关闭</string>
     <string name="donate_back">按返回键关闭</string>
@@ -298,7 +300,7 @@
     <string name="guard_turn_off_hint">关闭后停止守护及自动恢复；如需更换默认桌面，请在系统设置中选择。</string>
     <string name="cc_system_settings">系统设置</string>
     <string name="cc_halo_settings">Halo TV 设置</string>
-    <string name="halo_notice_title">关于 Halo TV</string>
+    <string name="halo_notice_title">关于 HaloTV</string>
     <string name="halo_notice_body">Halo TV 并非 Aerial 原作者作品，也不是官方发行版。
 
 本项目基于 pengchujin/aerial-tv（https://github.com/pengchujin/aerial-tv）开源项目进行二次开发，由 Null_ 整理和发布。
@@ -321,13 +323,15 @@ Aerial 原项目及其名称、代码和许可归原作者及各自权利人所�
     <string name="clock_white">白色</string>
     <string name="clock_dark_gray">深灰</string>
     <string name="clock_black">黑色</string>
-    <string name="plate_liquid">液态玻璃</string>
+    <string name="plate_liquid">通透效果</string>
     <string name="category_static">静态壁纸</string>
     <string name="category_dynamic">动态壁纸</string>
     <string name="category_saver">屏保选择</string>
-    <string name="focus_liquid_slide">液态玻璃滑动</string>
+    <string name="focus_liquid_slide">无边框玻璃</string>
     <string name="sound_soft">柔和</string>
-    <string name="sound_crystal">清脆</string>
+    <string name="sound_wood">木音</string>
+    <string name="sound_pop">轻弹</string>
+    <string name="sound_bell">铃音</string>
     <string name="video_sound">视频壁纸声音</string>
     <string name="video_sound_hint">仅影响上传的视频壁纸；默认静音。</string>
     <string name="video_muted">静音</string>
@@ -361,7 +365,7 @@ Aerial 原项目及其名称、代码和许可归原作者及各自权利人所�
     <string name="settings_icon_visibility">设置图标显示</string>
     <string name="settings_icon_always">常驻</string>
     <string name="settings_icon_fade">淡出</string>
-    <string name="settings_icon_fade_hint">淡出后仅按上键或菜单键重新显示；隐藏时仍可盲选。</string>
+    <string name="settings_icon_fade_hint">按上键、菜单键，或轻点桌面空白处，可重新显示图标。</string>
     <string name="show_lunar_date">农历日期</string>
     <string name="lunar_date_value">农历 %1$s</string>
     <string name="lite_weather_phone_hint">扫描右侧二维码，在手机上设置天气城市。</string>
@@ -564,6 +568,13 @@ Aerial 原项目及其名称、代码和许可归原作者及各自权利人所�
 微信：扫码联系　·　邮箱：1227888560@qq.com</string>
     <string name="halo_contact_heading_email">联系：微信 / 抖音 / 小红书　邮箱：1227888560@qq.com</string>
     <string name="aerial_source_about">视频来自 Apple；缩略图目录参考 Aerial Views（https://github.com/theothernt/AerialViews），版权归各权利人所有。</string>
+    <string name="family_session_action">到达单次时长后</string>
+    <string name="family_session_quiz">答题续看</string>
+    <string name="family_session_rest">强制休息</string>
+    <string name="family_session_minutes">单次观看时长（分钟）</string>
+    <string name="family_rest_minutes">休息间隔（分钟）</string>
+    <string name="kids_minutes_range">请输入 1–%d 分钟。</string>
+    <string name="weather_current_temperature">当前 %1$d℃</string>
     <string name="quiz_interval">观看多久答题（分钟）</string>
     <string name="elder_reminder">休息提醒（分钟）</string>
     <string name="quiz_reward_max">每次最多获得（分钟）</string>
@@ -616,14 +627,14 @@ Aerial 原项目及其名称、代码和许可归原作者及各自权利人所�
     <string name="quiz_pick_before_submit">请先选择答案</string>
     <string name="quiz_score">答对 %1$d / %2$d 题</string>
     <string name="quiz_back_to_questions">返回答题</string>
-    <string name="halo_dock_corners">圆角样式</string>
+    <string name="halo_dock_corners">图标和 Dock 形状</string>
     <string name="halo_dock_size">Dock 与图标大小</string>
     <string name="halo_dock_size_hint">Dock 底板与应用图标一起缩放，默认保持当前大小。</string>
     <string name="halo_dock_size_small">小</string>
     <string name="halo_dock_size_default">默认</string>
     <string name="halo_dock_size_large">大</string>
-    <string name="halo_dock_corners_round">大圆弧</string>
-    <string name="halo_dock_corners_compact">小圆弧</string>
+    <string name="halo_dock_corners_round">大圆角</string>
+    <string name="halo_dock_corners_compact">小圆角</string>
     <string name="quiz_parent_allowance_hint">请家长在下方选择继续观看的时长，或退出儿童模式。</string>
     <string name="quiz_rest_message_playful">亲爱的小朋友，真实世界比屏幕更有趣！起来动一动，看看远方，休息好了再回来吧！</string>
     <string name="quiz_remote_hint">方向键选择 · 确认键作答</string>
@@ -644,7 +655,7 @@ Aerial 原项目及其名称、代码和许可归原作者及各自权利人所�
     <string name="halo_guard_restore_missing">尚未获得自动恢复权限。可先手动开启无障碍；若待机或重启后失效，请按扫码指南通过 ADB 授权。</string>
     <string name="halo_guard_repair">重新连接桌面守护</string>
     <string name="halo_guard_restricted">应用信息：检查“允许受限设置”</string>
-    <string name="focus_classic_glass_slide">经典玻璃滑动</string>
+    <string name="focus_classic_glass_slide">边框玻璃</string>
     <string name="flip_seconds_style">秒钟样式</string>
     <string name="flip_seconds_numeric">数字秒钟</string>
     <string name="flip_seconds_colon">跳动冒号</string>
@@ -684,4 +695,11 @@ Aerial 原项目及其名称、代码和许可归原作者及各自权利人所�
     <string name="a11y_delete">删除</string>
     <string name="aerial_quality_4k_trial">试播 4K SDR</string>
     <string name="aerial_quality_4k_trial_hint">此设备的「自动」仍使用 1080p。可手动试播 4K SDR，失败时会回到 1080p。</string>
+    <string name="quiz_daily_limit">每日答题续看次数</string>
+    <string name="quiz_daily_limit_count">%1$d 次</string>
+    <string name="quiz_daily_limit_used">今天的答题续看次数已用完</string>
+    <string name="quiz_daily_limit_parent">请家长验证密码后调整次数或允许继续观看。</string>
+    <string name="phone_rotate_link">重置手机连接</string>
+    <string name="pin_cooldown">尝试次数过多，请稍后再试。</string>
+    <string name="weather_unknown">天气状况未知</string>
 </resources>

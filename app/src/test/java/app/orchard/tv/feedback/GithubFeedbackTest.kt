@@ -10,4 +10,11 @@ class GithubFeedbackTest {
         for(s in listOf("hello","1234","mywifi","test@example.com","aa:bb:cc:dd:ee:ff","private.jpg","x.test","fe80","wlan0"))assertFalse(s,clean.contains(s))
         assertTrue(clean.length<=80000)
     }
+    @Test fun bearerAndIpv6AreRemovedWithoutLosingTimeOrSpin() {
+        val clean = GithubFeedback.sanitize("14:05:33 spin: 3 [fe80::1%eth0]\nAuthorization: Bearer sample-credential\n12:34:56")
+        assertTrue(clean.contains("14:05:33 spin: 3"))
+        assertTrue(clean.contains("12:34:56"))
+        assertFalse(clean.contains("sample-credential"))
+        assertFalse(clean.contains("fe80"))
+    }
 }

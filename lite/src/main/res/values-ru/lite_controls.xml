@@ -27,4 +27,8 @@
     <string name="lite_guard_off">Защита · выключена</string>
     <string name="lite_guard_waiting">Защита · разрешена, служба не подключена</string>
     <string name="lite_guard_connected">Защита · служба подключена</string>
+    <string name="lite_shortcuts">Ярлыки на рабочем столе</string>
+    <string name="lite_shortcuts_hint">Можно выбрать до трёх ярлыков. Уберите один, чтобы добавить другой.</string>
+    <string name="lite_shuffle_wallpaper">Сменить обои</string>
+    <string name="lite_shuffle_unavailable">В этой группе нет других обоев.</string>
 </resources>

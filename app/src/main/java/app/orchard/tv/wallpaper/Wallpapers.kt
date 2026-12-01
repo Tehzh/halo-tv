@@ -43,11 +43,17 @@ internal fun uploadSampleSize(width: Int, height: Int): Int {
     require(width > 0 && height > 0)
     val longest = maxOf(width, height)
     var sample = 1
-    while (longest / (sample * 2) >= 2560) sample *= 2
+    while ((longest.toLong() + sample - 1) / sample > 2560) sample *= 2
     return sample
 }
 
 enum class WallpaperKind { Daily, Builtin, Photo, Auto, Live, Video, Source }
+
+internal fun nextLocalPicture(items: List<Wallpaper>, current: String?, kind: WallpaperKind?): Wallpaper? {
+    val choices = items.filter { it.id != current && (it.kind == WallpaperKind.Daily ||
+        it.kind == WallpaperKind.Photo || it.kind == WallpaperKind.Builtin) }
+    return choices.filter { it.kind == kind }.randomOrNull() ?: choices.randomOrNull()
+}
 
 data class Wallpaper(
     val id: String,
@@ -137,6 +143,7 @@ object Wallpapers {
 
     var items by mutableStateOf<List<Wallpaper>>(emptyList()); private set
     var selectedId by mutableStateOf(LATEST_DAILY); private set
+    var playlistTurn by mutableIntStateOf(0); private set
     /** Null keeps the original rotating aerial selection. */
     var selectedAerialId by mutableStateOf<String?>(null); private set
     // Changes even if the user returns to the same wallpaper while a frame is being decoded.
@@ -165,15 +172,18 @@ object Wallpapers {
 
     /** The films [id] plays behind Home: all the owner's videos, or the one chosen. Call off the main thread. */
     fun videoFilms(id: String = selectedId): List<ScreensaverVideo> {
-        val all = ScreensaverVideos.all(app)
-        return if (id.startsWith(VIDEO_PREFIX)) all.filter { it.id == id.removePrefix(VIDEO_PREFIX) } else all
+        if (id.startsWith(VIDEO_PREFIX)) return listOfNotNull(ScreensaverVideos.find(app, id.removePrefix(VIDEO_PREFIX)))
+        val films = ScreensaverVideos.all(app)
+        val start = prefs.getString("playlist_start", null) ?: return films
+        val index = films.indexOfFirst { it.id == start }
+        return if (index > 0) films.drop(index) + films.take(index) else films
     }
 
     /** Whether the frame the videos last stopped on is one of [id]'s films. */
     private fun videoFrameIsOf(id: String): Boolean {
         if (!videoFrame.exists()) return false
-        if (!id.startsWith(VIDEO_PREFIX)) return true
-        return prefs.getString("video_film", null) == id.removePrefix(VIDEO_PREFIX)
+        val film = prefs.getString("video_film", null) ?: return false
+        return !id.startsWith(VIDEO_PREFIX) || film == id.removePrefix(VIDEO_PREFIX)
     }
 
     /**
@@ -269,7 +279,9 @@ object Wallpapers {
     private fun measure(context: Context): Pair<Int, Int> {
         val scale = UhdCanvas.scale(context)
         val m = context.resources.displayMetrics
-        return (m.widthPixels * scale).roundToInt() to (m.heightPixels * scale).roundToInt()
+        val w = (m.widthPixels * scale).roundToInt()
+        val h = (m.heightPixels * scale).roundToInt()
+        return wallpaperBitmapSize(context, w, h)
     }
 
     /**
@@ -310,7 +322,96 @@ object Wallpapers {
     }
 
     fun select(id: String) {
-        setSelection(availableSelection(id))
+        if (id == LATEST_DAILY && prefs.contains("daily_shuffle_pick")) {
+            prefs.edit { remove("daily_shuffle_anchor"); remove("daily_shuffle_pick") }
+            refreshGroup(id)
+        } else setSelection(availableSelection(id))
+    }
+
+    /** Manual next. Keep stills and films separate without enabling either rotation timer. */
+    internal suspend fun shuffleOnHome(
+        visibleAerial: String?, visibleVideo: String?, online: Boolean, currentFrame: () -> Bitmap? = { null },
+    ): Boolean {
+        val id = selectedId
+        val generation = selectionGeneration
+        if (isSource(id) || id == AUTO) return false
+        if (id == BING_ROTATION) return online && OnlineRotation.shuffleCurrentPhoto()
+        if (id == ROTATE_PHOTOS) {
+            val count = items.count { it.kind == WallpaperKind.Photo }
+            if (count < 2) return false
+            // Advance relative to the current slot so the owner's interval still applies.
+            val offset = prefs.getInt("photo_rotation_offset", 0)
+            val next = randomOnlineIndex(Math.floorMod(offset, count), count)
+            prefs.edit { putInt("photo_rotation_offset", next) }
+            return refreshGroup(id)
+        }
+        if (id == LATEST_DAILY) {
+            val latest = items.firstOrNull { it.kind == WallpaperKind.Daily }
+            val current = resolve(id)?.id ?: DEFAULT_FALLBACK
+            val next = items.filter { it.kind == WallpaperKind.Daily && it.id != current }.randomOrNull()
+                ?: items.filter { it.kind == WallpaperKind.Builtin && it.id != current }.randomOrNull() ?: return false
+            // Follow the newest daily again when a new day actually arrives.
+            prefs.edit { putString("daily_shuffle_anchor", latest?.id.orEmpty()); putString("daily_shuffle_pick", next.id) }
+            return refreshGroup(id)
+        }
+        if (id == VIDEOS) {
+            val videos = items.filter { it.id.startsWith(VIDEO_PREFIX) }.map { it.id.removePrefix(VIDEO_PREFIX) }
+            if (videos.size < 2) return false
+            val start = playlistStart(videos)
+            val current = visibleVideo ?: videoSpot()?.first?.takeIf { it in videos } ?: start
+            val next = videos.filter { it != current }.randomOrNull() ?: return false
+            val poster = switchPoster(next)
+            if (generation != selectionGeneration) return false
+            prefs.edit { putString("playlist_start", next); remove("video_film"); remove("video_at") }
+            leftVideoHere = next to 0L
+            playlistTurn++
+            return refreshGroup(id).also { if (it) stageSwitch(poster) }
+        }
+        if (!moves(id)) {
+            val current = resolve()
+            val target = nextLocalPicture(items, current?.id, current?.kind) ?: return false
+            return setSelection(target.id)
+        }
+        if (isVideo(id) || !online) {
+            val other = items.filter { it.id.startsWith(VIDEO_PREFIX) && it.id != id &&
+                it.id.removePrefix(VIDEO_PREFIX) != visibleVideo }.randomOrNull()
+            if (other != null) {
+                val poster = switchPoster(other.id.removePrefix(VIDEO_PREFIX))
+                if (generation != selectionGeneration) return false
+                return setSelection(other.id).also { if (it) stageSwitch(poster) }
+            }
+        }
+        if (!online) return false
+        val exclude = setOfNotNull(visibleAerial, selectedAerialId.takeIf { id == LIVE })
+        val next = withContext(Dispatchers.IO) { Aerials.all(app).filterNot { it.id in exclude }.randomOrNull() }
+        if (next == null || generation != selectionGeneration) return false
+        val neutral = switchPoster(null)
+        if (generation != selectionGeneration) return false
+        val cover = currentFrame() ?: neutral
+        chooseAerial(next.id)
+        stageSwitch(cover)
+        OnlineRotation.markVideoApplied()
+        return true
+    }
+
+    // Prepare the target poster while the outgoing player is still visible, without opening a decoder.
+    private suspend fun switchPoster(video: String?): Bitmap = withContext(Dispatchers.IO) {
+        video?.let { videoPoster(it, POSTER_W, POSTER_H) } ?: Gradients.render(Gradients.presets.first(), 192, 108)
+    }
+
+    private fun stageSwitch(cover: Bitmap) {
+        // Keep this frame in memory only. An outgoing capture must never become the new film's saved position.
+        if (selectedId == LIVE) backdropJob?.cancel()
+        bakedKey = null
+        frosted = null
+        backdrop = cover.asImageBitmap()
+    }
+
+    private fun refreshGroup(id: String): Boolean {
+        pictureVersion++
+        synchronized(thumbs) { thumbs.remove(id) }
+        prefs.edit { putLong("group_shuffle_revision", prefs.getLong("group_shuffle_revision", 0) + 1) }
+        return setSelection(id, refresh = true)
     }
 
     private fun setSelection(id: String, beforeDeletion: Boolean = false, refresh: Boolean = false): Boolean {
@@ -337,6 +438,8 @@ object Wallpapers {
         prefs.edit { putString("selected_aerial_id", id) }
         if (selectedId == LIVE && changed) {
             selectionGeneration++
+            frameSaveJob?.cancel()
+            bakedWriteJob?.cancel()
             dropLeftLiveSpot()
             visibleLiveSpot = null
             prefs.edit { remove("live_film"); remove("live_at") }
@@ -370,11 +473,16 @@ object Wallpapers {
 
     /** The concrete wallpaper the selection points at today. */
     fun resolve(id: String = selectedId): Wallpaper? = when (id) {
-        LATEST_DAILY -> items.firstOrNull { it.kind == WallpaperKind.Daily }
+        LATEST_DAILY -> items.firstOrNull { it.kind == WallpaperKind.Daily }.let { latest ->
+            if (prefs.getString("daily_shuffle_anchor", null) != latest?.id.orEmpty()) latest else {
+                val pick = prefs.getString("daily_shuffle_pick", null)
+                items.firstOrNull { it.id == pick } ?: latest
+            }
+        }
         BING_ROTATION -> if (onlineBingFile.exists() || File(photoDir, "bingrotation.jpg").exists())
             Wallpaper(BING_ROTATION, WallpaperKind.Photo, "Bing wallpaper") else null
         ROTATE_PHOTOS -> items.filter { it.kind == WallpaperKind.Photo }.sortedBy { it.id }.let { photos ->
-            if (photos.isEmpty()) resolve(LATEST_DAILY) else photos[Math.floorMod(photoSlot(), photos.size)]
+            if (photos.isEmpty()) resolve(LATEST_DAILY) else photos[Math.floorMod(photoSlot() + prefs.getInt("photo_rotation_offset", 0), photos.size)]
         }
         // Inputs are listed after Home starts; until then the input is taken on trust.
         else -> items.firstOrNull { it.id == id }
@@ -426,16 +534,29 @@ object Wallpapers {
         WallpaperKind.Daily, WallpaperKind.Photo -> fileFor(wp)?.takeIf { it.exists() }?.let { Images.decodeCover(it, w, h) }
         WallpaperKind.Auto -> null
         // Until a film has stopped on a frame, the first built-in stands in.
-        WallpaperKind.Live -> liveFrame.takeIf { it.exists() }?.let { Images.decodeCover(it, w, h) }
+        WallpaperKind.Live -> liveFrame.takeIf { savedLiveFrameMatches() && it.isFile }?.let { Images.decodeCover(it, w, h) }
             ?: Gradients.render(Gradients.presets.first(), w, h)
         WallpaperKind.Video -> videoPicture(wp.id, w, h) ?: Gradients.render(Gradients.presets.first(), w, h)
         WallpaperKind.Source -> Gradients.byKey(SOURCE_PICTURE)?.let { Gradients.render(it, w, h) }
     }
 
-    /** A larger still preview, without changing the active wallpaper. Call off the main thread. */
+    private fun savedLiveFrameMatches(): Boolean {
+        val film = prefs.getString("live_film", null) ?: return false
+        return selectedAerialId == null || selectedAerialId == film
+    }
+
+    /** A read-only preview shared by TV and phone. Call off the main thread; never recycle the result. */
     fun previewPicture(id: String): Bitmap? {
         val wp = resolve(id) ?: return null
-        return if (wp.kind == WallpaperKind.Auto) Gradients.render(Gradients.autoThumb, 960, 540) else picture(wp, 960, 540)
+        val preset = when (wp.kind) {
+            WallpaperKind.Auto -> Gradients.autoThumb
+            WallpaperKind.Builtin -> Gradients.byKey(wp.id.removePrefix("grad:"))
+            else -> null
+        } ?: return picture(wp, 960, 540)
+        val key = "preview:960x540:" + preset.key
+        synchronized(thumbs) { thumbs[key] }?.let { return it }
+        val result = if (preset.key in bundledLargePreviews) presetPreview(preset, 960, 540) else Gradients.render(preset, 960, 540)
+        return synchronized(thumbs) { thumbs[key] ?: result.also { thumbs.put(key, it) } }
     }
 
     /** The frame one of [id]'s films last stopped on, else the first film's poster or opening frame. */
@@ -447,9 +568,9 @@ object Wallpapers {
 
     /** The poster kept for the owner's video [film], if one was; never read from the film itself. */
     fun videoPoster(film: String, w: Int, h: Int): Bitmap? =
-        videoFilms(VIDEOS).firstOrNull { it.id == film }?.let(::posterOf)?.takeIf { it.exists() }?.let { Images.decodeCover(it, w, h) }
+        ScreensaverVideos.find(app, film)?.let(::posterOf)?.takeIf { it.exists() }?.let { Images.decodeCover(it, w, h) }
 
-    fun hasVideoPoster(id: String): Boolean = videoFilms(VIDEOS).firstOrNull { it.id == id }?.let(::posterOf)?.exists() == true
+    fun hasVideoPoster(id: String): Boolean = ScreensaverVideos.find(app, id)?.let(::posterOf)?.exists() == true
 
     @Synchronized
     private fun keepPoster(film: ScreensaverVideo, frame: Bitmap) {
@@ -468,7 +589,7 @@ object Wallpapers {
     /** Save a frame already obtained from the running player, without opening a second decoder. */
     suspend fun keepPlayingVideoPoster(id: String, frame: Bitmap) {
         val saved = withContext(Dispatchers.IO) {
-            val film = videoFilms(VIDEOS).firstOrNull { it.id == id } ?: return@withContext false
+            val film = ScreensaverVideos.find(app, id) ?: return@withContext false
             if (posterOf(film).exists()) return@withContext false
             keepPoster(film, frame)
             posterOf(film).exists()
@@ -491,6 +612,18 @@ object Wallpapers {
         return null
     }
 
+    private val bundledLargePreviews = setOf("hills_night", "hills_dawn", "glow_lime")
+
+    private fun presetPreview(preset: GradientPreset, width: Int, height: Int): Bitmap {
+        return try {
+            app.assets.open("gradient-previews/${preset.key}-$width.webp").use {
+                android.graphics.BitmapFactory.decodeStream(it)
+            }
+        } catch (_: java.io.IOException) {
+            null
+        } ?: Gradients.render(preset, width, height)
+    }
+
     /** A 16:9 thumbnail for pickers and the phone page. Call off the main thread. */
     fun thumbnail(id: String): Bitmap? {
         synchronized(thumbs) { thumbs[id] }?.let { return it }
@@ -498,10 +631,11 @@ object Wallpapers {
         val version = pictureVersion
         val wp = (if (id == LATEST_DAILY || id == ROTATE_PHOTOS || id == BING_ROTATION) resolve(id) else items.firstOrNull { it.id == id }) ?: return null
         val b = when (wp.kind) {
-            WallpaperKind.Auto -> Gradients.render(Gradients.autoThumb, 384, 216)
+            WallpaperKind.Auto -> presetPreview(Gradients.autoThumb, 384, 216)
+            WallpaperKind.Builtin -> Gradients.byKey(wp.id.removePrefix("grad:"))?.let { presetPreview(it, 384, 216) }
             WallpaperKind.Live -> aerialPreview?.second ?: picture(wp, 384, 216)
             // Not kept while no frame of the film can be had: the next look tries again (issue #1158).
-            WallpaperKind.Video -> videoPicture(id, 384, 216) ?: return Gradients.render(Gradients.presets.first(), 384, 216)
+            WallpaperKind.Video -> videoPicture(id, 384, 216) ?: return presetPreview(Gradients.presets.first(), 384, 216)
             else -> picture(wp, 384, 216)
         }
         if (b != null) synchronized(thumbs) { if (version == pictureVersion) thumbs.put(id, b) }
@@ -575,9 +709,9 @@ object Wallpapers {
             WallpaperKind.Daily, WallpaperKind.Photo -> if (wp.id == BING_ROTATION)
                 "${fileFor(wp)?.lastModified() ?: 0}:${prefs.getLong("online_bing_revision", 0)}"
                 else fileFor(wp)?.lastModified() ?: 0L
-            WallpaperKind.Live -> liveFrame.lastModified()
+            WallpaperKind.Live -> "${selectedAerialId.orEmpty()}:${if (savedLiveFrameMatches()) liveFrame.lastModified() else 0L}"
             WallpaperKind.Video -> if (videoFrameIsOf(wp.id)) videoFrame.lastModified()
-                else videoFilms(wp.id).firstOrNull()?.let { posterOf(it).lastModified() } ?: 0L
+                else videoFilms(wp.id).firstOrNull()?.let { "${it.id}:${posterOf(it).lastModified()}" } ?: 0L
             else -> 0L
         }
         // "clear": a film's picture baked unshaded, not one kept from when it was shaded.
@@ -599,14 +733,18 @@ object Wallpapers {
             val current = resolve()
             // Daily and rotating photos can reuse yesterday's image. Other choices must match.
             val matches = when (selectedId) {
-                LATEST_DAILY -> bakedId.startsWith("daily:")
+                LATEST_DAILY -> bakedId == current?.id || bakedId.startsWith("daily:")
                 ROTATE_PHOTOS -> bakedId.startsWith("photo:") && bakedId != BING_ROTATION
                 else -> bakedId == current?.id
             }
             if (!matches) return
-            val home = BitmapFactory.decodeFile(File(bakedDir, "home.jpg").path) ?: return
+            if ((current?.kind == WallpaperKind.Live || current?.kind == WallpaperKind.Video) && key != bakedKey(current)) return
+            val homePath = File(bakedDir, "home.jpg").path
+            val dimensions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(homePath, dimensions)
+            if (dimensions.outWidth != screenW || dimensions.outHeight != screenH) return
+            val home = BitmapFactory.decodeFile(homePath) ?: return
             val frost = BitmapFactory.decodeFile(File(bakedDir, "frost.png").path) ?: return
-            if (home.width != screenW || home.height != screenH) return
             backdrop = home.asImageBitmap()
             frosted = frost.asImageBitmap()
             // A moving wallpaper may show this legacy poster while booting, without adopting old glass.
@@ -678,6 +816,14 @@ object Wallpapers {
         backdrop = frame.asImageBitmap()
     }
 
+    /** Reuse the playing film's glass sample when a full poster for that film has not arrived. */
+    internal fun useAerialReturnPreview(film: String, frame: Bitmap) {
+        if (selectedId != LIVE || selectedAerialId?.let { it != film } == true) return
+        val current = backdrop
+        if (current != null && (livePictureSpot()?.first == film || current.asAndroidBitmap() === frame)) return
+        showLiveFrame(frame)
+    }
+
     /** A frame of the aerial film made ready to be the picture ([prepareLiveFrame]), its glass made. */
     class PreparedFrame(val frame: Bitmap, val frost: Bitmap)
 
@@ -731,8 +877,9 @@ object Wallpapers {
 
     /** Keep a screen-sized [frame] and resume [film] at [atMs] after an interruption. */
     suspend fun useLiveFrame(frame: Bitmap, film: String, atMs: Long, wanted: () -> Boolean = { true }): Boolean {
-        if (!moves()) return false
+        if (!moves() || !wanted()) return false
         val id = selectedId
+        if (id.startsWith(VIDEO_PREFIX) && film != id.removePrefix(VIDEO_PREFIX)) return false
         val generation = selectionGeneration
         val key = if (isVideo(id)) "video" else "live"
         val target = if (isVideo(id)) videoFrame else liveFrame
@@ -775,7 +922,7 @@ object Wallpapers {
         pictureVersion++
         if (saved) resolve(id)?.let { saveBaked(bakedKey(it), frame, frost) }
         // A slow poster write must not delay showing the current wallpaper frame.
-        if (isVideo(id)) withContext(Dispatchers.IO) { videoFilms(VIDEOS).firstOrNull { it.id == film }?.let { keepPoster(it, frame) } }
+        if (isVideo(id)) withContext(Dispatchers.IO) { ScreensaverVideos.find(app, film)?.let { keepPoster(it, frame) } }
         return true
     }
 
@@ -854,8 +1001,9 @@ object Wallpapers {
         leftVideoHere?.let { (film, at) ->
             if (selectedId == VIDEOS || selectedId == VIDEO_PREFIX + film) return film to at
         }
-        val film = prefs.getString("video_film", null)?.takeIf { it.isNotEmpty() } ?: return null
-        return film to prefs.getLong("video_at", 0L)
+        val film = prefs.getString("video_film", null)?.takeIf { it.isNotEmpty() }
+        if (film != null) return film to prefs.getLong("video_at", 0L)
+        return if (selectedId == VIDEOS) prefs.getString("playlist_start", null)?.let { it to 0L } else null
     }
 
     /** The owner's videos changed (sent or deleted from the phone): their cards come or go. */
@@ -885,6 +1033,8 @@ object Wallpapers {
         leftVideoHere?.let { (id, _) ->
             if (items.none { it.id == VIDEO_PREFIX + id }) leftVideoHere = null
         }
+        val seed = prefs.getString("playlist_start", null)
+        if (seed != null && items.none { it.id == VIDEO_PREFIX + seed }) prefs.edit { remove("playlist_start") }
         val spot = prefs.getString("video_film", null) ?: return
         if (items.none { it.id == VIDEO_PREFIX + spot }) {
             videoFrame.delete()
@@ -892,11 +1042,15 @@ object Wallpapers {
         }
     }
 
+    private fun playlistStart(videos: List<String>): String? =
+        prefs.getString("playlist_start", null)?.takeIf { it in videos } ?: videos.firstOrNull()
+
     /** A phone supplied a video cover after the video itself was added. */
     fun videoPosterChanged(id: String) {
         synchronized(thumbs) { thumbs.remove(VIDEO_PREFIX + id); thumbs.remove(VIDEOS) }
         val activePoster = selectedId == VIDEO_PREFIX + id ||
-            (selectedId == VIDEOS && items.firstOrNull { it.id.startsWith(VIDEO_PREFIX) }?.id == VIDEO_PREFIX + id)
+            (selectedId == VIDEOS && playlistStart(items.filter { it.id.startsWith(VIDEO_PREFIX) }
+                .map { it.id.removePrefix(VIDEO_PREFIX) }) == id)
         pictureVersion++
         if (activePoster && !videoFrameIsOf(selectedId)) rebuildBackdrop()
     }
@@ -1086,7 +1240,8 @@ object Wallpapers {
     fun refreshDailyIfStale(networkCameUp: Boolean = false) {
         if (!started) return
         val since = System.currentTimeMillis() - lastDailyRefresh
-        val due = since >= 6 * 60 * 60 * 1000L ||
+        // A clock set back (a TV that booted ahead of the time) makes since negative: due as well.
+        val due = since < 0 || since >= 6 * 60 * 60 * 1000L ||
             (dailyFailed && (networkCameUp || since >= 10 * 60 * 1000L)) ||
             (!hasTodaysDaily() && since >= DAILY_RETRY_MS)
         if (due) scope.launch { refreshDaily() }
@@ -1133,7 +1288,7 @@ object Wallpapers {
                 val marketFile = File(dailyDir, "market")
                 // No file: kept before markets were told apart, which was always zh-CN.
                 val before = marketFile.takeIf { it.exists() }?.readText() ?: "zh-CN"
-                val json = JSONObject(get("https://cn.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt=$market").decodeToString())
+                val json = JSONObject(DailyImage.bytes("/HPImageArchive.aspx?format=js&idx=0&n=8&mkt=$market", 256 * 1024).decodeToString())
                 // Only once the new market's list is here: offline, the photos on hand stay.
                 if (before != market) dailyDir.listFiles { f -> f.extension == "jpg" && f.nameWithoutExtension != pinnedDate }?.forEach { it.delete() }
                 if (before != market || !marketFile.exists()) marketFile.replaceContents(market.toByteArray())
@@ -1141,14 +1296,13 @@ object Wallpapers {
                 val index = JSONArray()
                 for (i in 0 until images.length()) {
                     val img = images.getJSONObject(i)
-                    val date = img.getString("startdate")
+                    val date = img.getString("startdate").takeIf { it.matches(Regex("[0-9]{8}")) } ?: continue
                     val file = File(dailyDir, "$date.jpg")
-                    if (!file.exists()) {
+                    if (!DailyImage.valid(file)) {
                         // url is the 1920×1080 picture; a UI drawn above 1080p gets the UHD one, and
                         // so does a portrait one, which shows only its middle, 1080 px tall in the small one.
                         val path = if (screenW > 1920 || screenH > 1080) img.getString("urlbase") + "_UHD.jpg" else img.getString("url")
-                        val bytes = get("https://cn.bing.com" + path)
-                        file.replaceContents(bytes)
+                        DailyImage.save(path, file)
                     }
                     val copyright = img.optString("copyright")
                     val title = img.optString("title").ifBlank { copyright.substringBefore(" (").ifBlank { date } }
@@ -1173,12 +1327,6 @@ object Wallpapers {
         }
     }
 
-    private fun get(url: String): ByteArray {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 10_000
-        c.readTimeout = 20_000
-        try { return c.inputStream.use { it.readBytes() } } finally { c.disconnect() }
-    }
 
     // ---- uploads ----
 
@@ -1226,15 +1374,19 @@ object Wallpapers {
 
     internal fun finishBingRequest(request: OnlineWallpaperRequests.Ticket) = bingRequests.finish(request)
     internal fun contentRevision(id: String = selectedId): Long =
-        if (id == BING_ROTATION) prefs.getLong("online_bing_revision", 0) else 0
+        when (id) {
+            BING_ROTATION -> prefs.getLong("online_bing_revision", 0)
+            ROTATE_PHOTOS, LATEST_DAILY, VIDEOS -> prefs.getLong("group_shuffle_revision", 0)
+            else -> 0
+        }
 
     /** Replaces only our dedicated rotation file, leaving every user-uploaded photo untouched. */
     internal suspend fun storeBingRotation(bytes: ByteArray, credit: String, request: OnlineWallpaperRequests.Ticket, expectedGeneration: Int): Boolean =
         replaceBingCached(bytes, credit, request) { OnlineRotation.isBingGenerationCurrent(expectedGeneration) }
 
     /** Explicitly setting an online image keeps only one replaceable local cache file. */
-    internal suspend fun applyBingCached(bytes: ByteArray, credit: String, request: OnlineWallpaperRequests.Ticket): Boolean =
-        replaceBingCached(bytes, credit, request) { true }
+    internal suspend fun applyBingCached(bytes: ByteArray, credit: String, request: OnlineWallpaperRequests.Ticket,
+        wanted: () -> Boolean = { true }): Boolean = replaceBingCached(bytes, credit, request, wanted)
 
     private suspend fun replaceBingCached(bytes: ByteArray, credit: String, request: OnlineWallpaperRequests.Ticket, wanted: () -> Boolean): Boolean {
         fun current() = bingRequests.accepts(request, selectedId, selectionGeneration) && wanted()

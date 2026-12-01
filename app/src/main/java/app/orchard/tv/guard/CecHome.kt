@@ -20,6 +20,7 @@ import java.util.concurrent.Executors
  */
 internal object CecHome {
     private val sender = Executors.newSingleThreadExecutor()
+    private val sending = java.util.concurrent.atomic.AtomicBoolean()
 
     private fun prefs(context: Context) = context.getSharedPreferences("system", Context.MODE_PRIVATE)
 
@@ -100,6 +101,7 @@ internal object CecHome {
 
     fun send(context: Context, frontPackage: String?) {
         val address = target(context, frontPackage)?.address ?: return
+        if (!sending.compareAndSet(false, true)) return
         sender.execute {
             runCatching {
                 val fd = Os.open("/dev/cec", OsConstants.O_WRONLY, 0)
@@ -121,6 +123,7 @@ internal object CecHome {
                 }
                 Log.i("AerialGuard", "CEC Home sent to logical address $address")
             }.onFailure { Log.w("AerialGuard", "CEC Home send failed", it) }
+            sending.set(false)
         }
     }
 }

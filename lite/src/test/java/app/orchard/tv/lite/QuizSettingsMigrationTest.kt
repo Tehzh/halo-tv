@@ -15,6 +15,23 @@ import org.robolectric.util.ReflectionHelpers
 class QuizSettingsMigrationTest {
     private val context = RuntimeEnvironment.getApplication()
     @After fun reset() { ReflectionHelpers.setStaticField(Kids::class.java, "started", false) }
+    @Test fun switchingFamilyProfilesPreservesLegacyAndNewChildAppRestrictions() {
+        val prefs = context.getSharedPreferences("restricted", Context.MODE_PRIVATE)
+        prefs.edit().clear().putString("kind", "kids").putBoolean("block_others", false).commit()
+        Kids.init(context)
+        Kids.chooseKind(KidsKind.Elders)
+        assertFalse(Kids.blockOthers)
+        ReflectionHelpers.setStaticField(Kids::class.java, "started", false)
+        Kids.init(context)
+        Kids.chooseKind(KidsKind.Kids)
+        assertFalse(Kids.blockOthers)
+        Kids.chooseBlockOthers(true)
+        Kids.chooseKind(KidsKind.Elders)
+        assertFalse(Kids.blockOthers)
+        Kids.chooseKind(KidsKind.Kids)
+        assertTrue(Kids.blockOthers)
+    }
+
     @Test fun legacyTimingRemainsAndNewSelectionsPersist() {
         val prefs = context.getSharedPreferences("restricted", Context.MODE_PRIVATE)
         prefs.edit().clear().putInt("break_every", 45).putInt("quiz_reward_max", 15).commit()

@@ -21,6 +21,7 @@ internal object PhoneUpdate {
     private const val RESERVE_BYTES = 16L * 1024 * 1024
     private val handler = Handler(Looper.getMainLooper())
     private val receiving = AtomicBoolean()
+    private val expiry by lazy { java.util.Timer("Halo-upload-deadline", true) }
 
     internal data class Ready(val apk: File, val version: String)
 
@@ -42,11 +43,14 @@ internal object PhoneUpdate {
 
     fun receive(context: Context, length: Long, input: InputStream): String {
         if (length !in 1..Updates.MAX_APK_BYTES) return "invalid_size"
-        if (!receiving.compareAndSet(false, true)) return "busy"
+        if (Looper.myLooper() == Looper.getMainLooper() || !receiving.compareAndSet(false, true)) return "busy"
         var upload: File? = null
         var retained = false
+        val timeout = object : java.util.TimerTask() {
+            override fun run() { runCatching { input.close() } }
+        }
         return try {
-            val unavailable = runBlocking(Dispatchers.Main) {
+            val unavailable = runBlocking(Dispatchers.Main.immediate) {
                 when {
                     Restricted.active -> "restricted"
                     ready != null -> "busy"
@@ -59,6 +63,7 @@ internal object PhoneUpdate {
             if (directory.usableSpace < length * 2 + RESERVE_BYTES) return "no_space"
             val file = File.createTempFile("update-", ".apk", directory)
             upload = file
+            expiry.schedule(timeout, TRANSFER_LIMIT_MS)
             val deadline = SystemClock.elapsedRealtime() + TRANSFER_LIMIT_MS
             file.outputStream().use { output ->
                 val buffer = ByteArray(64 * 1024)
@@ -71,9 +76,10 @@ internal object PhoneUpdate {
                     remaining -= count
                 }
             }
+            timeout.cancel()
             val result = Updates.validatePhoneApk(context, file)
             val version = result.version ?: return result.error ?: "wrong_app"
-            retained = runBlocking(Dispatchers.Main) {
+            retained = runBlocking(Dispatchers.Main.immediate) {
                 if (Restricted.active) false else {
                     val pending = Ready(file, version)
                     ready = pending
@@ -85,6 +91,8 @@ internal object PhoneUpdate {
         } catch (_: Exception) {
             "transfer_failed"
         } finally {
+            timeout.cancel()
+            expiry.purge()
             if (!retained) upload?.delete()
             receiving.set(false)
         }

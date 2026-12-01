@@ -20,6 +20,7 @@ import android.widget.TextView
 import app.orchard.tv.R
 import app.orchard.tv.settings.AerialSettings
 import app.orchard.tv.settings.Restricted
+import app.orchard.tv.system.DirectionalKeyFilter
 import kotlin.math.roundToInt
 
 /** The same TV-safe quiz is used on Home and over a video app, without replacing its task. */
@@ -27,6 +28,8 @@ internal class QuizPanel(
     context: Context,
     private val onPassed: (Int) -> Unit,
     private val onParent: QuizPanel.() -> Unit,
+    // Only the standalone service window needs its own filter. The Home activity filters its quiz.
+    private val windowDirectionalKeys: DirectionalKeyFilter? = null,
 ) : FrameLayout(context) {
     private var questions = newRound()
     private var index = 0
@@ -68,7 +71,10 @@ internal class QuizPanel(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) cancelPress()
+        if (!hasWindowFocus) {
+            windowDirectionalKeys?.clear()
+            cancelPress()
+        }
         if (hasWindowFocus && inputEnabled && !hasFocus()) initialFocus?.let(::focus)
     }
 
@@ -99,6 +105,7 @@ internal class QuizPanel(
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (!inputEnabled) return false
+        if (windowDirectionalKeys?.consumes(event) == true) return true
         val code = event.keyCode
         if (code == KeyEvent.KEYCODE_BACK) {
             cancelPress()
@@ -163,8 +170,9 @@ internal class QuizPanel(
     private fun newRound(): List<QuizQuestion> {
         val prefs = context.getSharedPreferences("halo_quiz_history", Context.MODE_PRIVATE)
         val seen = prefs.getStringSet("seen", emptySet()).orEmpty()
-        return QuizBank.round(seen, stage = Restricted.quizStage, subject = Restricted.quizSubject).also { round ->
-            prefs.edit().putStringSet("seen", seen + round.map { it.prompt }).apply()
+        return QuizBank.round(seen, stage = Restricted.quizStage, subject = Restricted.quizSubject,
+            parentQuestions = ParentQuizStore.active(context)).also { round ->
+            prefs.edit().putStringSet("seen", (seen.filter { old -> round.none { it.prompt == old } }.takeLast(1024 - round.size) + round.map { it.prompt }).toSet()).apply()
         }
     }
 
@@ -298,7 +306,7 @@ internal class QuizPanel(
         }
         private val answerText = label(answer, 29, bold = true).apply {
             maxLines = 2
-            fitText(this, 20, 29)
+            fitText(this, if (answer.length > 12) 15 else 20, 29)
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         init {
@@ -333,7 +341,7 @@ internal class QuizPanel(
     private fun renderQuestion(card: FrameLayout, question: QuizQuestion, parent: Button) {
         val multiple = question.answers.size > 1
         place(card, label(question.prompt, 38, bold = true).apply {
-            maxLines = 2; fitText(this, 23, 38)
+            maxLines = 2; fitText(this, if (question.prompt.length > 40) 17 else 23, 38)
         }, 33, 108, 540, 56)
         place(card, label(context.getString(if (multiple) R.string.quiz_pick_multiple else R.string.quiz_pick_one), 21).apply {
             maxLines = 1; fitText(this, 15, 21)
@@ -470,7 +478,7 @@ internal class QuizPanel(
         val dots = label("", 28, bold = true).apply { gravity = Gravity.CENTER }
         place(card, dots, 25, 109, 390, 38)
         pinFeedback = {
-            hint.setText(if (pinError) R.string.pin_wrong else if (useArrows) R.string.pin_arrows_hint else R.string.pin_enter_hint)
+            hint.setText(if (pinError) AerialSettings.pinError() else if (useArrows) R.string.pin_arrows_hint else R.string.pin_enter_hint)
             hint.setTextColor(if (pinError) 0xffa51f3d.toInt() else INK)
             dots.text = (0 until 4).joinToString("  ") { if (it < pinEntered.length) "●" else "○" }
         }

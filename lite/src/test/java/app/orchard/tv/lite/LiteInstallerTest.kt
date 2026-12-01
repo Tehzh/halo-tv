@@ -16,30 +16,31 @@ import org.robolectric.annotation.Config
 class LiteInstallerTest {
     @get:Rule val temporary = TemporaryFolder()
 
-    @Test fun oldInstallerReceivesAReadableExternalCopyWhilePendingStaysPrivate() {
+    @Test fun oldInstallerReceivesAnAppOwnedReadOnlyCopyWhilePendingStaysPrivate() {
         val privateCache = temporary.newFolder("private")
-        val externalCache = temporary.newFolder("external")
+        val onlyThisAppCanWrite = temporary.newFolder("handoff")
         val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
             override fun getCacheDir() = privateCache
-            override fun getExternalCacheDir() = externalCache
+            override fun getExternalCacheDir(): File? = error("must not use shared storage")
+            override fun getDir(name: String, mode: Int) = onlyThisAppCanWrite
         }
         val original = LiteUpdate.file(context).apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
         val uri = LiteUpdate.installerUri(context)
         assertEquals("file", uri.scheme)
         val copy = File(uri.path!!)
-        assertTrue(copy.canonicalPath.startsWith(externalCache.canonicalPath + File.separator))
+        assertTrue(copy.canonicalPath.startsWith(onlyThisAppCanWrite.canonicalPath + File.separator))
         assertArrayEquals(original.readBytes(), copy.readBytes())
         assertTrue(original.isFile)
-        assertFalse(File(copy.parentFile, "HaloTV-Lite.part").exists())
+        assertFalse(java.nio.file.Files.isWritable(copy.toPath()))
         original.writeBytes(byteArrayOf(5, 6))
         LiteUpdate.installerUri(context)
         assertArrayEquals(original.readBytes(), copy.readBytes())
         assertEquals(1, copy.parentFile!!.listFiles()!!.size)
     }
 
-    @Test fun inaccessibleExternalCacheNeverFallsBackToSharingPrivateFile() {
+    @Test fun missingStagedApkCannotLaunchAnInstaller() {
         val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
-            override fun getExternalCacheDir(): File? = null
+            override fun getCacheDir() = temporary.root
         }
         assertTrue(runCatching { LiteUpdate.installerUri(context) }.isFailure)
     }

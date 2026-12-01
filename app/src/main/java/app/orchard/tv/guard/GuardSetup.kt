@@ -121,14 +121,16 @@ object GuardSetup {
 
     // Synchronized: BootReceiver calls ensureEnabled off the main thread.
     @Synchronized
-    private fun watchScreenOn(context: Context, litNowCounts: Boolean = true) {
-        if (screenOnWatch != null) return
+    private fun watchScreenOn(context: Context, litNowCounts: Boolean = true): Boolean {
+        if (screenOnWatch != null) return true
         val app = context.applicationContext
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
-                if (screenOnWatch !== this) return
-                runCatching { app.unregisterReceiver(this) }
-                screenOnWatch = null
+                synchronized(GuardSetup) {
+                    if (screenOnWatch !== this) return
+                    runCatching { app.unregisterReceiver(this) }
+                    screenOnWatch = null
+                }
                 shutdownPending = false
                 Log.i(TAG, "screen on; putting Home Guard back after standby")
                 clearShutdown(app)
@@ -137,15 +139,25 @@ object GuardSetup {
             }
         }
         screenOnWatch = receiver
-        app.registerReceiver(receiver, IntentFilter(Intent.ACTION_SCREEN_ON))
+        try {
+            app.registerReceiver(receiver, IntentFilter(Intent.ACTION_SCREEN_ON))
+        } catch (error: RuntimeException) {
+            screenOnWatch = null
+            Log.w(TAG, "could not watch for wake; keeping guard enabled", error)
+            return false
+        }
         // Lit in between: the broadcast is already gone.
-        if (litNowCounts && context.getSystemService<PowerManager>()?.isInteractive == true) receiver.onReceive(app, Intent(Intent.ACTION_SCREEN_ON))
+        if (litNowCounts && context.getSystemService<PowerManager>()?.isInteractive == true) {
+            receiver.onReceive(app, Intent(Intent.ACTION_SCREEN_ON))
+            return false
+        }
+        return true
     }
 
     /** Called by the guard at SCREEN_OFF: takes it out of the list and waits for the screen. */
     fun stepOutForStandby(service: android.accessibilityservice.AccessibilityService) {
         Log.i(TAG, "screen off; taking Home Guard out for standby")
-        watchScreenOn(service)
+        if (!watchScreenOn(service)) return
         // disableSelf has the system drop the service from the list and unbind it at once.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && runCatching { service.disableSelf() }.isSuccess) return
         if (ContextCompat.checkSelfPermission(service, Manifest.permission.WRITE_SECURE_SETTINGS) != PackageManager.PERMISSION_GRANTED) return
@@ -154,7 +166,7 @@ object GuardSetup {
         runCatching {
             val others = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
                 .split(':').filter { it.isNotBlank() && ComponentName.unflattenFromString(it)?.flattenToString() != me }
-            Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, others.joinToString(":"))
+            check(Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, others.joinToString(":")))
         }.onFailure { Log.w(TAG, "could not take Home Guard out", it) }
     }
 
@@ -164,6 +176,7 @@ object GuardSetup {
      */
     fun stepOutForShutdown(service: android.accessibilityservice.AccessibilityService) {
         Log.i(TAG, "shutdown announced; taking Home Guard out")
+        if (!watchScreenOn(service, litNowCounts = false)) return
         shutdownPending = true
         GuardBootWatch.stop()
         // On disk at once: the firmware force-stops Aerial 0.4 s later and starts it straight
@@ -172,7 +185,6 @@ object GuardSetup {
         if (isUserUnlocked(service)) service.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putLong(KEY_SHUTDOWN_AT, SystemClock.elapsedRealtime())
             .putString(KEY_SHUTDOWN_BOOT_ID, app.orchard.tv.system.BootOpen.BOOT_ID).commit()
-        watchScreenOn(service, litNowCounts = false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) runCatching { service.disableSelf() }
     }
 
@@ -682,31 +694,17 @@ object GuardSetup {
     fun restartAccessibility(context: Context) {
         if (!recoveryAllowed(context)) return
         val resolver = context.contentResolver
-        if (Build.VERSION.SDK_INT > Build.VERSION_CODES.M) {
-            val me = ComponentName(context, HomeGuardService::class.java).flattenToString()
-            fun others() = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
-                .split(':').filter { it.isNotBlank() && ComponentName.unflattenFromString(it)?.flattenToString() != me }
-            runCatching {
-                Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, others().joinToString(":"))
-                Handler(Looper.getMainLooper()).postDelayed({
-                    if (!recoveryAllowed(context)) return@postDelayed
-                    runCatching { Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, (others() + me).joinToString(":")) }
-                        .onFailure { Log.w(TAG, "could not put Home Guard back", it) }
-                }, 1500)
-            }.onFailure { Log.w(TAG, "could not take Home Guard out", it) }
-            return
-        }
+        val me = ComponentName(context, HomeGuardService::class.java).flattenToString()
+        fun others() = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+            .split(':').filter { it.isNotBlank() && ComponentName.unflattenFromString(it)?.flattenToString() != me }
         runCatching {
-            Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
-            // See rebindIfStalled: two writes in a row are coalesced.
+            check(Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, others().joinToString(":")))
             Handler(Looper.getMainLooper()).postDelayed({
-                // Restore the global switch even after a handoff: the old service was removed,
-                // but other owners' accessibility services must not be left disabled.
-                if (!isUserUnlocked(context) || ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_SECURE_SETTINGS) != PackageManager.PERMISSION_GRANTED) return@postDelayed
-                runCatching { Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1) }
-                    .onFailure { Log.w(TAG, "could not switch accessibility back on", it) }
+                if (!recoveryAllowed(context)) return@postDelayed
+                runCatching { check(Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, (others() + me).joinToString(":"))) }
+                    .onFailure { Log.w(TAG, "could not put Home Guard back", it) }
             }, 1500)
-        }.onFailure { Log.w(TAG, "could not switch accessibility off", it) }
+        }.onFailure { Log.w(TAG, "could not take Home Guard out", it) }
     }
 
     /**
@@ -913,7 +911,7 @@ object GuardSetup {
         val current = Settings.Secure.getString(context.contentResolver, ENABLED_LISTENERS).orEmpty()
         if (current.split(':').any { it == me }) return
         runCatching {
-            Settings.Secure.putString(context.contentResolver, ENABLED_LISTENERS, if (current.isEmpty()) me else "$current:$me")
+            check(Settings.Secure.putString(context.contentResolver, ENABLED_LISTENERS, if (current.isEmpty()) me else "$current:$me"))
             Log.i(TAG, "notification listener was not allowed; added it")
         }.onFailure { Log.w(TAG, "could not allow the notification listener", it) }
     }

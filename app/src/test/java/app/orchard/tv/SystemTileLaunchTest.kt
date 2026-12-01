@@ -6,12 +6,15 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.ResolveInfo
 import androidx.compose.ui.geometry.Rect
+import androidx.lifecycle.viewModelScope
 import app.orchard.tv.apps.AppEntry
 import app.orchard.tv.apps.SystemTile
 import app.orchard.tv.apps.TileArtFactory
 import app.orchard.tv.settings.AerialSettings
 import app.orchard.tv.settings.Restricted
+import app.orchard.tv.ui.home.PinMode
 import android.provider.Settings
+import kotlinx.coroutines.cancel
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,7 +27,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class SystemTileLaunchTest {
-    @Test(timeout = 5000) fun retainedPinAfterFamilyModeExitDoesNotReenterLaunch() {
+    @Test fun settingsTileVerifiesOncePerRequestWithARetainedPin() {
         val context = RuntimeEnvironment.getApplication()
         AerialSettings.init(context)
         Restricted.init(context)
@@ -42,13 +45,26 @@ class SystemTileLaunchTest {
         )
         val activity = Robolectric.buildActivity(MainActivity::class.java).get()
         val tile = AppEntry(component.packageName, "Settings", component, false, false, TileArtFactory.forSystem(SystemTile.Settings))
+        val vm = MainActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as HomeViewModel
         try {
-            MainActivity::class.java.getDeclaredMethod("launch", AppEntry::class.java, Rect::class.java).apply {
+            val launch = MainActivity::class.java.getDeclaredMethod("launch", AppEntry::class.java, Rect::class.java).apply {
                 isAccessible = true
-            }.invoke(activity, tile, null)
-            assertEquals(Settings.ACTION_SETTINGS, shadowOf(activity).nextStartedActivityForResult?.intent?.action)
+            }
+            launch.invoke(activity, tile, null)
+            val verification = vm.overlay as Overlay.Pin
+            assertEquals(PinMode.Verify, verification.mode)
+            assertNull(shadowOf(activity).nextStartedActivityForResult)
             assertTrue(AerialSettings.pinMatches("1111"))
-        } finally { AerialSettings.choosePin(null) }
+            verification.onDone()
+            assertEquals(Overlay.None, vm.overlay)
+            assertEquals(Settings.ACTION_SETTINGS, shadowOf(activity).nextStartedActivityForResult?.intent?.action)
+            launch.invoke(activity, tile, null)
+            assertEquals(PinMode.Verify, (vm.overlay as Overlay.Pin).mode)
+            assertNull(shadowOf(activity).nextStartedActivityForResult)
+        } finally {
+            vm.viewModelScope.cancel()
+            AerialSettings.choosePin(null)
+        }
     }
     @Test fun stockHomeTileLaunchesWithoutScaleAnimationOptions() {
         val context = RuntimeEnvironment.getApplication()

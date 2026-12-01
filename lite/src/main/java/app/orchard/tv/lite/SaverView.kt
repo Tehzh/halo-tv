@@ -20,6 +20,8 @@ import android.widget.ImageView
 import android.widget.TextView
 import android.widget.VideoView
 import app.orchard.tv.lite.Ui.textPx
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.random.Random
 
 /**
@@ -31,7 +33,12 @@ import kotlin.random.Random
  *
  * The time shows over the films and photos when Personalize says so.
  */
-class SaverView(context: Context, mode: ScreensaverMode, private val wallpaper: Bitmap?) : FrameLayout(context) {
+class SaverView(
+    context: Context,
+    mode: ScreensaverMode,
+    private val wallpaper: Bitmap?,
+    private val loader: ExecutorService = Executors.newSingleThreadExecutor(),
+) : FrameLayout(context) {
     private val handler = Handler(Looper.getMainLooper())
     private val time = context.label("", 33.8f, 600, 0xEBFFFFFF.toInt(), spacingEm = 0.05f)
     private val caption = TextView(context)
@@ -41,7 +48,6 @@ class SaverView(context: Context, mode: ScreensaverMode, private val wallpaper: 
     private var next = 0
     private var failures = 0
     @Volatile private var released = false
-    /** Films from the phone page, played from a file rather than through the proxy. */
     private val photos = mode == ScreensaverMode.Photos || mode == ScreensaverMode.OnlinePictures
     private var flipView: FlipClockView? = null
     private val showTime = LiteSettings.screensaverClock && photos
@@ -54,7 +60,6 @@ class SaverView(context: Context, mode: ScreensaverMode, private val wallpaper: 
     private val frames = arrayOfNulls<ImageView>(2)
     private var front = 0
     private var kenBurns: android.animation.Animator? = null
-    private val loader = java.util.concurrent.Executors.newSingleThreadExecutor()
     /** No picture after [STALL_MS]: a slow network or a film the decoder never starts. */
     private val stalled = Runnable { fail() }
 
@@ -107,14 +112,9 @@ class SaverView(context: Context, mode: ScreensaverMode, private val wallpaper: 
             includeFontPadding = false
             setShadowLayer(Ui.px(4f), 0f, 0f, 0x66000000)
         }
-        when (mode) {
-            // The owner's own films carry no caption, as in the full app.
-            ScreensaverMode.Videos -> films = LocalSaverSelection.filter(context, true, ScreensaverVideos.all(context).shuffled()) { it.id }.map { it.file.toURI().toString() }
-            else -> Unit
-        }
         when {
             photos -> showPhotos()
-            films.isNotEmpty() -> showFilms()
+            mode == ScreensaverMode.Videos -> showFilms()
             else -> showFlipClock()
         }
         if (flipView == null) refreshTime()
@@ -157,7 +157,18 @@ class SaverView(context: Context, mode: ScreensaverMode, private val wallpaper: 
             fail()
             true
         }
-        play()
+        // The video library reads each film's metadata and may be importing a large upload.
+        // Attach the video surface immediately; the UI remains responsive while the list loads.
+        loader.execute {
+            if (released) return@execute
+            val library = ScreensaverVideos.all(context).shuffled()
+            val playlist = LocalSaverSelection.filter(context, true, library) { it.id }.map { it.file.toURI().toString() }
+            handler.post {
+                if (released || video !== v) return@post
+                films = playlist
+                if (films.isEmpty()) showFlipClock() else play()
+            }
+        }
     }
 
     /** The shade, the time (when chosen) and the caption over the pictures. */
@@ -203,7 +214,8 @@ class SaverView(context: Context, mode: ScreensaverMode, private val wallpaper: 
         next++
         loader.execute {
             if (released) return@execute
-            val b = runCatching { Wallpapers.picture(wp, Ui.screenW, Ui.screenH, whole = true) }.getOrNull()
+            val (width, height) = wallpaperBitmapSize(context, Ui.screenW, Ui.screenH)
+            val b = runCatching { Wallpapers.picture(wp, width, height, whole = true) }.getOrNull()
             handler.post {
                 // A decode may finish after Home removes this saver; never revive its timer or views.
                 if (released) { b?.recycle(); return@post }

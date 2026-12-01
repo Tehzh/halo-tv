@@ -27,4 +27,8 @@
     <string name="lite_guard_off">Home Guard · off</string>
     <string name="lite_guard_waiting">Home Guard · enabled, service disconnected</string>
     <string name="lite_guard_connected">Home Guard · service connected</string>
+    <string name="lite_shortcuts">Desktop shortcuts</string>
+    <string name="lite_shortcuts_hint">Choose up to three. Deselect one to add another.</string>
+    <string name="lite_shuffle_wallpaper">Change wallpaper</string>
+    <string name="lite_shuffle_unavailable">There is no other wallpaper in this group.</string>
 </resources>

@@ -7,8 +7,14 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import app.orchard.tv.feedback.GithubFeedback
+import app.orchard.tv.feedback.WeChatAppreciation
 import android.util.Log
 import androidx.core.content.getSystemService
+import app.orchard.tv.island.IslandPreferences
+import app.orchard.tv.island.IslandPosition
+import app.orchard.tv.settings.ClockHours
+import app.orchard.tv.settings.DesktopShortcut
+import app.orchard.tv.ui.home.QuizOptions
 import app.orchard.tv.apps.AppCatalog
 import app.orchard.tv.island.IslandTask
 import app.orchard.tv.island.islandTransfers
@@ -19,9 +25,11 @@ import app.orchard.tv.apps.CustomIcons
 import app.orchard.tv.apps.IconLibrary
 import app.orchard.tv.apps.SourceDevice
 import app.orchard.tv.apps.SourceLooks
+import app.orchard.tv.apps.SOURCE_KEY_PREFIX
 import app.orchard.tv.apps.TileArtFactory
 import app.orchard.tv.settings.AerialSettings
 import app.orchard.tv.settings.KidsLock
+import app.orchard.tv.settings.QuizRenewals
 import app.orchard.tv.settings.Restricted
 import app.orchard.tv.settings.RestrictedKind
 import app.orchard.tv.settings.RestrictedRules
@@ -50,8 +58,8 @@ import app.orchard.tv.update.PhoneUpdate
 import app.orchard.tv.ui.home.twelveHour
 import java.io.File
 import java.net.Inet4Address
+import app.orchard.tv.ui.home.ParentQuizStore
 import java.net.NetworkInterface
-import java.security.SecureRandom
 
 /**
  * The page a phone opens after scanning the TV's QR code: choose a wallpaper and the screensaver,
@@ -62,12 +70,26 @@ import java.security.SecureRandom
  * random token shown only on the TV (the QR code and the address under it), so another device on
  * the network cannot use it by guessing. The token stays the same from one start to the next.
  */
-class PhoneServer private constructor(private val context: Context, private val token: String, port: Int) : NanoHTTPD(port) {
+class PhoneServer private constructor(private val context: Context, @Volatile private var token: String, port: Int) : NanoHTTPD(port) {
+
+    init { setAsyncRunner(PhoneConnections()) }
+
+    private val linkMisses = PhoneLinkMisses()
 
     override fun serve(session: IHTTPSession): Response {
         val prefix = "/$token"
         val uri = session.uri
-        if (uri != prefix && !uri.startsWith("$prefix/")) return text(Response.Status.NOT_FOUND, "Not found")
+        val peer = session.remoteIpAddress.orEmpty()
+        if (linkMisses.limited(peer)) {
+            return text(Response.Status.TOO_MANY_REQUESTS, "Try again later").apply {
+                addHeader("Retry-After", "60")
+                closeConnection(true)
+            }
+        }
+        if (uri != prefix && !uri.startsWith("$prefix/")) {
+            linkMisses.record(peer)
+            return text(Response.Status.NOT_FOUND, "Not found")
+        }
         // Relative page assets need the token URL to end in a slash.
         if (uri == prefix && session.method == Method.GET) {
             return newFixedLengthResponse(Response.Status.REDIRECT, "text/plain", "").apply {
@@ -76,21 +98,36 @@ class PhoneServer private constructor(private val context: Context, private val 
             }
         }
         val path = uri.removePrefix(prefix).ifEmpty { "/" }
+        // Use an authenticated page URL that phone QR readers can open without a fragment.
+        if (session.method == Method.GET && (path.trimEnd('/') == "/avatar" || path.trimEnd('/') == "/upload")) {
+            return newFixedLengthResponse(Response.Status.REDIRECT, "text/plain", "").apply {
+                addHeader("Location", "$prefix/?view=${path.trim('/')}")
+                addHeader("Cache-Control", "no-store")
+            }
+        }
+        if (session.method == Method.POST && path !in setOf("/api/upload", "/api/icon", "/api/videos/send", "/api/halo/update-apk", "/api/halo/avatar")) {
+            val length = session.headers["content-length"]?.toLongOrNull()
+            if (session.headers.containsKey("transfer-encoding") || length == null || length !in 0L..1_048_576L)
+                return text(Response.Status.PAYLOAD_TOO_LARGE, "Form too large").apply { closeConnection(true) }
+        }
         return runCatching {
             // This endpoint stages only a verified Halo TV APK. It never opens the installer.
             if (session.method == Method.POST && path == "/api/halo/update-apk") {
                 return receiveUpdate(session)
             }
-            // In Kids and Elders mode the page changes nothing without the parental PIN: anyone on
-            // the network with the address (a child with a phone) could otherwise undo the mode.
-            // The page sends it with each change once it is entered (header X-Aerial-Pin).
-            if (session.method == Method.POST && path != "/api/kids/unlock" && (Restricted.active || path.startsWith("/api/kids/")) &&
-                path != "/api/kids/start" && !pinOk(session.headers["x-aerial-pin"])
+            val pin = session.headers["x-aerial-pin"]
+            val profileCommand = path in setOf("/api/kids/unlock", "/api/kids/config", "/api/kids/start", "/api/kids/leave")
+            val parentCommand = path == "/api/kids/allow" || path == "/api/kids/questions"
+            if (session.method == Method.POST && !profileCommand && (parentCommand || Restricted.kidsActive) && !pinOk(pin)
             ) {
-                val info = if (path == "/api/videos/send" || path == "/api/videos/check") JSONObject() else state()
+                val info = if (path == "/api/videos/send" || path == "/api/videos/check" || path == "/api/kids/questions") JSONObject() else state()
                 return json(info.put("saved", false).put("kidsLocked", true)).apply {
-                    if (path == "/api/videos/send") closeConnection(true)
+                    // The rejected POST body was not consumed; do not reuse this socket for the next request.
+                    closeConnection(true)
                 }
+            }
+            if (session.method == Method.POST && DesktopEdits.changesDesktop(path) && onMain { AerialSettings.homeAppearanceLocked }) {
+                return json(state().put("saved", false).put("desktopLocked", true)).apply { closeConnection(true) }
             }
             when {
                 path == "/feedback.html" -> newFixedLengthResponse(Response.Status.REDIRECT, "text/plain", "").apply {
@@ -104,24 +141,29 @@ class PhoneServer private constructor(private val context: Context, private val 
                 path.startsWith("/icons/") && path.removePrefix("/icons/").matches(Regex("[a-z-]+\\.svg")) -> {
                     bytesResponse("image/svg+xml", context.assets.open("web" + path).use { it.readBytes() }).apply { addHeader("Cache-Control", "max-age=86400") }
                 }
-                session.method == Method.GET && path == "/api/halo/donate-wechat.png" ->
-                    bytesResponse("image/png", donationQr())
+                session.method == Method.GET && path == "/api/halo/donate-wechat.png" -> {
+                    val mark = WeChatAppreciation.markPng(context.resources, app.orchard.tv.R.drawable.donate_wechat)
+                    if (mark == null) text(Response.Status.INTERNAL_ERROR, "Image unavailable") else bytesResponse("image/png", mark)
+                }
+                session.method == Method.GET && path == "/api/halo/wechat-appreciation.jpg" ->
+                    bytesResponse("image/jpeg", donationPoster())
                 session.method == Method.GET && path == "/api/halo/home-preview.jpg" -> {
                     val desktop = runBlocking { PhoneHomePreview.capture() }
                     val bytes = desktop ?: Wallpapers.previewPicture(Wallpapers.selectedId)?.let { bitmap ->
-                        try { ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray() } finally { bitmap.recycle() }
+                        ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
                     }
                     if (bytes == null) text(Response.Status.NOT_FOUND, "preview unavailable") else
                         newFixedLengthResponse(Response.Status.OK, "image/jpeg", ByteArrayInputStream(bytes), bytes.size.toLong()).apply {
                             addHeader("X-Halo-Preview", if (desktop != null) "desktop" else "wallpaper")
                         }
                 }
-                path == "/halo.js" -> newFixedLengthResponse(Response.Status.OK, "application/javascript; charset=utf-8", context.assets.open("web/halo.js").bufferedReader().use { it.readText() })
+                path in listOf("/halo.js", "/parent-quiz.js") -> newFixedLengthResponse(Response.Status.OK, "application/javascript; charset=utf-8", context.assets.open("web$path").bufferedReader().use { it.readText() })
                 session.method == Method.GET && path == "/api/halo/bing" -> json(PhoneOnlineLibrary.page(context, session.parameters["page"]?.firstOrNull()?.toIntOrNull() ?: 0, session.parameters["category"]?.firstOrNull().orEmpty()))
                 session.method == Method.GET && path == "/api/halo/bing/original" -> json(PhoneOnlineLibrary.original(session.parameters["date"]?.firstOrNull().orEmpty()))
                 session.method == Method.POST && path == "/api/halo/bing/apply" -> {
                     val f = form(session)
-                    val request = runBlocking(Dispatchers.Main) { Wallpapers.beginBingRequest()!! }
+                    val request = runBlocking(Dispatchers.Main) { Wallpapers.beginBingRequest() }
+                        ?: return text(Response.Status.CONFLICT, "Wallpaper change in progress")
                     val saved = try {
                         val (bytes, credit) = PhoneOnlineLibrary.picture(f["date"].orEmpty())
                         runBlocking(Dispatchers.Main) {
@@ -130,6 +172,13 @@ class PhoneServer private constructor(private val context: Context, private val 
                             }
                         }
                     } finally { Wallpapers.finishBingRequest(request) }
+                    json(state().put("saved", saved))
+                }
+                session.method == Method.GET && path == "/api/halo/avatar" -> avatar()
+                session.method == Method.POST && path == "/api/halo/avatar" -> receiveAvatar(session)
+                session.method == Method.POST && path == "/api/halo/avatar/remove" -> {
+                    val saved = DesktopAvatar.remove(context)
+                    if (saved) onMain { AerialSettings.refreshHomeAvatar() }
                     json(state().put("saved", saved))
                 }
                 session.method == Method.POST && path == "/api/halo/settings" -> haloSetting(form(session))
@@ -152,15 +201,30 @@ class PhoneServer private constructor(private val context: Context, private val 
                     onMain { Restricted.allow(minutes?.takeIf { it > 0 }); KidsWatch.poke() }
                     json(state().put("saved", true))
                 }
-                session.method == Method.POST && path == "/api/kids/config" -> kidsConfig(form(session))
+                session.method == Method.POST && path == "/api/kids/questions" -> {
+                    if (!ParentQuizStore.acceptsLength(session.headers["content-length"])) {
+                        json(JSONObject().put("error", "invalid")).apply { closeConnection(true); addHeader("Cache-Control", "no-store") }
+                    } else json(ParentQuizStore.manage(context, form(session))).apply { addHeader("Cache-Control", "no-store") }
+                }
+                session.method == Method.POST && path == "/api/kids/config" -> kidsConfig(form(session), pin)
                 session.method == Method.POST && path == "/api/kids/leave" -> {
-                    onMain { Restricted.suspend(); KidsWatch.poke() }
-                    json(state().put("saved", true))
+                    val saved = onMain {
+                        if (Restricted.kidsActive && !pinOk(pin)) return@onMain false
+                        Restricted.suspend()
+                        KidsWatch.poke()
+                        true
+                    }
+                    json(state().put("saved", saved).put("kidsLocked", !saved)).apply { if (!saved) closeConnection(true) }
                 }
                 session.method == Method.POST && path == "/api/kids/start" -> {
-                    val can = Restricted.enabled && Restricted.allowed.isNotEmpty()
-                    if (can) onMain { Restricted.start(); KidsWatch.poke() }
-                    json(state().put("saved", can))
+                    val active = onMain {
+                        if (!Restricted.active && Restricted.enabled && Restricted.canEnter(Restricted.kind)) {
+                            Restricted.start()
+                            KidsWatch.poke()
+                        }
+                        Restricted.active
+                    }
+                    json(state().put("saved", active))
                 }
                 path == "/api/state" -> json(state())
                 session.method == Method.GET && path == "/api/diagnostics/summary" -> {
@@ -177,8 +241,11 @@ class PhoneServer private constructor(private val context: Context, private val 
                 path.startsWith("/thumb/") -> thumb(path.removePrefix("/thumb/"))
                 session.method == Method.POST && path == "/api/wallpaper" -> {
                     val id = form(session)["id"].orEmpty()
-                    onMain { Wallpapers.select(id) }
-                    json(state())
+                    val saved = onMain {
+                        if (AerialSettings.homeAppearanceLocked) false
+                        else { Wallpapers.select(id); true }
+                    }
+                    json(state().put("saved", saved).put("desktopLocked", !saved))
                 }
                 session.method == Method.POST && path == "/api/screensaver" -> {
                     val key = form(session)["mode"]
@@ -217,8 +284,8 @@ class PhoneServer private constructor(private val context: Context, private val 
                     val removed = runBlocking(Dispatchers.Main) { Wallpapers.deleteVideo(id) }
                     json(state().put("removed", removed))
                 }
-                path.startsWith("/tile/") -> tile(java.net.URLDecoder.decode(path.removePrefix("/tile/"), "UTF-8"), own = session.parameters["art"]?.firstOrNull() == "own")
-                path.startsWith("/library/") -> libraryPicture(java.net.URLDecoder.decode(path.removePrefix("/library/"), "UTF-8"), session.parameters["c"]?.firstOrNull(), session.parameters["from"]?.firstOrNull()?.takeIf { it.isNotEmpty() })
+                path.startsWith("/tile/") -> tile(path.removePrefix("/tile/"), own = session.parameters["art"]?.firstOrNull() == "own")
+                path.startsWith("/library/") -> libraryPicture(path.removePrefix("/library/"), session.parameters["c"]?.firstOrNull(), session.parameters["from"]?.firstOrNull()?.takeIf { it.isNotEmpty() })
                 session.method == Method.POST && path == "/api/icon" -> icon(session)
                 session.method == Method.POST && path == "/api/source/name" -> {
                     val f = form(session)
@@ -283,7 +350,7 @@ class PhoneServer private constructor(private val context: Context, private val 
                     } else null
                     val ok = installed(pkg) && pick != null && when {
                         pick != IconLibrary.Pick.Library -> from == null
-                        choice == null -> from == null && IconLibrary.choices(pkg).isNotEmpty()
+                        choice == null -> from == null && IconLibrary.has(pkg)
                         picture != null -> IconLibrary.fetchPicture(picture)
                         else -> false
                     }
@@ -316,7 +383,7 @@ class PhoneServer private constructor(private val context: Context, private val 
             Log.w(TAG, "request failed", it)
             text(Response.Status.INTERNAL_ERROR, "error")
         }.apply {
-            if (path == "/" || path == "/halo.js" || path.startsWith("/api/")) addHeader("Cache-Control", "no-store")
+            if (path == "/" || path == "/halo.js" || path == "/parent-quiz.js" || path.startsWith("/api/")) addHeader("Cache-Control", "no-store")
             addHeader("X-Content-Type-Options", "nosniff")
         }
     }
@@ -425,7 +492,7 @@ class PhoneServer private constructor(private val context: Context, private val 
         val folders = JSONObject()
         AppCatalog.folderApps.forEach { (id, apps) -> folders.put(id, JSONArray().apply { apps.forEach { put(tile(it)) } }) }
         // With the parental PIN on, hidden apps stay hidden from here: on the TV, seeing them takes the PIN.
-        val locked = Restricted.active && AerialSettings.locked
+        val locked = Restricted.kidsActive && AerialSettings.locked
         return JSONObject()
             .put("home", JSONArray().apply { AppCatalog.home.forEach { put(tile(it)) } })
             .put("folders", folders)
@@ -451,14 +518,18 @@ class PhoneServer private constructor(private val context: Context, private val 
             "move" -> if (key in known && target in known) ({ ops.move(key, target) }) else null
             "movein" -> if (key in known && target in known) ({ ops.moveInFolder(key, target) }) else null
             "hide" -> if (key in known) ({ ops.hide(key) }) else null
-            "unhide" -> if (key in known && !(Restricted.active && AerialSettings.locked)) ({ ops.unhide(key) }) else null
+            "unhide" -> if (key in known && !(Restricted.kidsActive && AerialSettings.locked)) ({ ops.unhide(key) }) else null
             "folder" -> if (key in known && !key.startsWith(FOLDER_KEY_PREFIX)) ({ ops.toFolder(key, folder.ifEmpty { null }) }) else null
             "unfolder" -> if (key in known) ({ ops.outOfFolder(key) }) else null
             "ungroup" -> if (folder in AppCatalog.folderApps) ({ ops.ungroup(folder) }) else null
             else -> null
         }
-        if (step != null) runBlocking(Dispatchers.Main) { step() }
-        return json(state().put("saved", step != null))
+        val (saved, locked) = onMain {
+            val blocked = AerialSettings.homeAppearanceLocked
+            if (!blocked) step?.invoke()
+            (!blocked && step != null) to blocked
+        }
+        return json(state().put("saved", saved).put("desktopLocked", locked))
     }
 
     /** An app on the TV or a pinned input: the only tiles a picture may be sent for. */
@@ -494,7 +565,7 @@ class PhoneServer private constructor(private val context: Context, private val 
 
     // Resources.openRawResource also exposes the original bytes of packaged drawable images.
     @android.annotation.SuppressLint("ResourceType")
-    private fun donationQr(): ByteArray = context.resources
+    private fun donationPoster(): ByteArray = context.resources
         .openRawResource(app.orchard.tv.R.drawable.donate_wechat).use { it.readBytes() }
 
     /**
@@ -533,7 +604,11 @@ class PhoneServer private constructor(private val context: Context, private val 
 
     /** The icon library's picture of an app, as downloaded: [choice]'s, or the one its tile uses. */
     private fun libraryPicture(pkg: String, choice: String?, from: String?): Response {
-        val f = IconLibrary.file(pkg, choice, from) ?: return text(Response.Status.NOT_FOUND, "")
+        val f = IconLibrary.file(pkg, choice, from) ?: run {
+            val picture = if (choice.isNullOrEmpty() && from == null) IconLibrary.pictureBytes(pkg) else null
+            if (picture == null) return text(Response.Status.NOT_FOUND, "")
+            return newFixedLengthResponse(Response.Status.OK, picture.first, picture.second.inputStream(), picture.second.size.toLong())
+        }
         val type = if (f.name.endsWith(".png")) "image/png" else "image/jpeg"
         return newFixedLengthResponse(Response.Status.OK, type, f.inputStream(), f.length()).apply {
             addHeader("Cache-Control", "max-age=600")
@@ -554,12 +629,32 @@ class PhoneServer private constructor(private val context: Context, private val 
     }
 
     private fun thumb(id: String): Response {
-        val bmp = Wallpapers.thumbnail(java.net.URLDecoder.decode(id, "UTF-8")) ?: return text(Response.Status.NOT_FOUND, "")
+        val bmp = Wallpapers.thumbnail(id) ?: return text(Response.Status.NOT_FOUND, "")
         val out = ByteArrayOutputStream()
         bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
         val bytes = out.toByteArray()
         return newFixedLengthResponse(Response.Status.OK, "image/jpeg", ByteArrayInputStream(bytes), bytes.size.toLong()).apply {
             addHeader("Cache-Control", "max-age=600")
+        }
+    }
+
+    private fun avatar(): Response {
+        val stored = DesktopAvatar.file(context)
+        return runCatching {
+            val stream = stored.inputStream()
+            newChunkedResponse(Response.Status.OK, "image/png", stream)
+                .apply { addHeader("Cache-Control", "no-store") }
+        }.getOrElse { text(Response.Status.NOT_FOUND, "Not found") }
+    }
+
+    private fun receiveAvatar(session: IHTTPSession): Response {
+        val length = session.headers["content-length"]?.toLongOrNull()
+        if (session.headers.containsKey("transfer-encoding") || length == null || length !in 1..DesktopAvatar.MAX_BYTES)
+            return text(Response.Status.PAYLOAD_TOO_LARGE, "Photo too large").apply { closeConnection(true) }
+        val saved = runCatching { DesktopAvatar.import(context, session.inputStream, length) }.getOrDefault(false)
+        if (saved) onMain { AerialSettings.refreshHomeAvatar() }
+        return json(state().put("saved", saved)).apply {
+            if (!saved) closeConnection(true)
         }
     }
 
@@ -639,21 +734,36 @@ class PhoneServer private constructor(private val context: Context, private val 
         return session.parameters.mapValues { it.value.firstOrNull().orEmpty() }
     }
 
-    private fun onMain(block: () -> Unit) = runBlocking(Dispatchers.Main) { block() }
+    private fun <T> onMain(block: () -> T): T = runBlocking(Dispatchers.Main) { block() }
+
+    private data class FamilyChoice(val key: String, val label: String, val source: Boolean)
+
+    /** The phone needs labels and keys even when Home has not built tiles for a family profile. */
+    private fun familyChoices(): List<FamilyChoice> {
+        val folders = AppCatalog.folderApps
+        val ordered = AppCatalog.home.flatMap { entry ->
+            entry.folder?.let { folders[it.id].orEmpty() } ?: listOf(entry)
+        }
+        return buildList {
+            for (entry in ordered + AppCatalog.hiddenApps) {
+                add(FamilyChoice(entry.key, entry.label, entry.source != null))
+            }
+            val pinned = AerialSettings.pinnedSources
+            for (source in AppCatalog.sources) {
+                if (source.id in pinned) continue
+                val look = SourceLooks.of(source.id)
+                val label = look?.name ?: look?.device?.let { context.getString(it.label) } ?: source.label
+                add(FamilyChoice(SOURCE_KEY_PREFIX + source.id, label, true))
+            }
+        }
+    }
 
     /**
      * The parental PIN, from the phone. Five wrong in a row and none is taken for a minute, so that
      * the 10 000 four-digit PINs cannot be tried from a phone in a few minutes.
      */
-    private fun pinOk(pin: String?): Boolean {
-        val now = SystemClock.elapsedRealtime()
-        if (pin.isNullOrEmpty() || now < pinRestUntil) return false
-        if (AerialSettings.pinMatches(pin)) { pinMisses = 0; return true }
-        if (++pinMisses >= 5) { pinMisses = 0; pinRestUntil = now + 60_000L }
-        return false
-    }
-    @Volatile private var pinMisses = 0
-    @Volatile private var pinRestUntil = 0L
+    @Synchronized
+    private fun pinOk(pin: String?): Boolean = !pin.isNullOrEmpty() && AerialSettings.pinMatches(pin, remote = true)
 
     /** Kids and Elders mode as the page shows it: on or not, the day's time, a lock. */
     private fun kidsState(): JSONObject {
@@ -668,7 +778,10 @@ class PhoneServer private constructor(private val context: Context, private val 
             .put("usedMin", r.usage.usedMs / 60_000L)
             .put("limitMin", r.limitToday(now))
             .put("allowUntil", r.usage.allowUntil.takeIf { it > now } ?: 0L)
-            .put("lock", when (r.lock) { is KidsLock.Break -> "break"; KidsLock.DayUsed -> "day"; KidsLock.Late -> "late"; null -> "" })
+            .put("lock", when (r.lock) {
+                is KidsLock.Break -> "break"; KidsLock.QuizLimit -> "quiz_limit"
+                KidsLock.DayUsed -> "day"; KidsLock.Late -> "late"; null -> ""
+            })
             .put("startMinute", r.rules.startMinute)
             .put("endMinute", r.rules.endMinute)
             // The whole setup, for the page's editor; changing it takes the PIN.
@@ -678,14 +791,24 @@ class PhoneServer private constructor(private val context: Context, private val 
             .put("weekendMinutes", r.rules.weekendMinutes)
             .put("breakEvery", r.rules.breakEvery)
             .put("breakMinutes", r.rules.breakMinutes)
+            .put("breakRequiresQuiz", r.rules.breakRequiresQuiz)
+            .put("quizDailyLimit", r.rules.quizDailyLimit)
             .put("allowed", JSONArray(r.allowed))
             .put("kidsAllowed", JSONArray(r.allowedFor(RestrictedKind.Kids)))
             .put("eldersAllowed", JSONArray(r.allowedFor(RestrictedKind.Elders)))
+            .put("quizStage", r.quizStage)
+            .put("quizSubject", r.quizSubject)
+            .put("quizStages", JSONArray().apply { QuizOptions.stages.forEach { (id, label) -> put(JSONArray().put(id).put(context.getString(label))) } })
+            .put("quizSubjects", JSONArray().apply { QuizOptions.subjects.forEach { (id, label) -> put(JSONArray().put(id).put(context.getString(label))) } })
             .put("quizRewardMax", r.quizRewardMax)
             .put("elderReminderMinutes", r.elderReminderMinutes)
+            .put("kidsDockColumns", Restricted.desktop.kidsColumns)
+            .put("eldersDockColumns", Restricted.desktop.eldersColumns)
+            .put("followApp", Restricted.desktop.followApp)
+            .put("desktopLock", Restricted.desktop.locked)
             .put("candidates", JSONArray().apply {
-                AppCatalog.kidsCandidates.forEach { e ->
-                    put(JSONObject().put("key", e.key).put("label", e.label).put("source", e.source != null))
+                familyChoices().forEach { choice ->
+                    put(JSONObject().put("key", choice.key).put("label", choice.label).put("source", choice.source))
                 }
             })
     }
@@ -696,10 +819,15 @@ class PhoneServer private constructor(private val context: Context, private val 
      * Turned on here it starts at once: the parent is not at the TV. Nothing is kept unless all
      * of it is valid.
      */
-    private fun kidsConfig(f: Map<String, String>): Response {
-        val numeric = setOf("weekday", "weekend", "start", "end", "breakEvery", "breakMinutes", "quizRewardMax", "elderReminderMinutes")
+    private fun kidsConfig(f: Map<String, String>, pin: String?): Response {
+        if ("quizStage" in f && QuizOptions.stages.none { it.first == f["quizStage"]?.toIntOrNull() } ||
+            "quizSubject" in f && QuizOptions.subjects.none { it.first == f["quizSubject"]?.toIntOrNull() })
+            return json(state().put("saved", false))
+        val numeric = setOf("weekday", "weekend", "start", "end", "breakEvery", "breakMinutes", "quizRewardMax", "elderReminderMinutes", "quizDailyLimit")
         if (numeric.any { it in f && f[it]?.toIntOrNull() == null } ||
             ("kind" in f && RestrictedKind.entries.none { it.key == f["kind"] }) ||
+            ("breakRequiresQuiz" in f && f["breakRequiresQuiz"] !in setOf("0", "1")) ||
+            (f["quizDailyLimit"]?.toIntOrNull()?.let { it !in QuizRenewals.UNLIMITED..QuizRenewals.MAX } == true) ||
             ("enabled" in f && f["enabled"] !in setOf("0", "1"))) return json(state().put("saved", false))
         fun int(key: String, default: Int) = f[key]?.trim()?.toIntOrNull() ?: default
         val current = Restricted.rules
@@ -710,43 +838,75 @@ class PhoneServer private constructor(private val context: Context, private val 
             endMinute = int("end", current.endMinute),
             breakEvery = int("breakEvery", current.breakEvery),
             breakMinutes = int("breakMinutes", current.breakMinutes),
+            breakRequiresQuiz = f["breakRequiresQuiz"]?.let { it == "1" } ?: current.breakRequiresQuiz,
+            quizDailyLimit = int("quizDailyLimit", current.quizDailyLimit),
         )
         val kind = f["kind"]?.let { RestrictedKind.of(it) } ?: Restricted.kind
-        val known = AppCatalog.kidsCandidates.mapTo(HashSet()) { it.key }
+        val known = familyChoices().mapTo(HashSet()) { it.key }
         val allowed = f["allowed"]?.split('\n')?.map { it.trim() }?.filter { it in known }?.distinct() ?: Restricted.allowedFor(kind)
         val on = f["enabled"]?.let { it == "1" } ?: Restricted.enabled
         if (!rules.valid || (on && allowed.isEmpty()) || f["quizRewardMax"]?.toIntOrNull()?.let { it !in 1..120 } == true || f["elderReminderMinutes"]?.toIntOrNull()?.let { it !in 0..1440 } == true) return json(state().put("saved", false))
-        onMain {
+        var kidsLocked = false
+        val saved = onMain {
+            if ((kind == RestrictedKind.Kids || Restricted.kidsActive) && !pinOk(pin)) {
+                kidsLocked = true
+                return@onMain false
+            }
+            val elders = kind == RestrictedKind.Elders
+            val desktop = Restricted.desktop.edit(f, elders) ?: return@onMain false
+            if (elders && Restricted.desktop.locked && allowed != Restricted.allowedFor(kind)) return@onMain false
+            Restricted.chooseDesktop(desktop)
             val editingOnly = f["editOnly"] == "1"
             if (!editingOnly) Restricted.chooseKind(kind)
-            f["block"]?.let { Restricted.chooseBlockOthers(it == "1") }
-            if (kind == RestrictedKind.Kids) Restricted.chooseRules(rules)
-            f["quizRewardMax"]?.toIntOrNull()?.let { Restricted.chooseQuizRewardMax(it) }
-            f["elderReminderMinutes"]?.toIntOrNull()?.let { Restricted.chooseElderReminder(it) }
+            f["block"]?.let { Restricted.chooseBlockOthers(it == "1", kind) }
+            if (kind == RestrictedKind.Kids) {
+                Restricted.chooseRules(rules)
+                f["quizStage"]?.toIntOrNull()?.let(Restricted::chooseQuizStage)
+                f["quizSubject"]?.toIntOrNull()?.let(Restricted::chooseQuizSubject)
+                f["quizRewardMax"]?.toIntOrNull()?.let(Restricted::chooseQuizRewardMax)
+            } else f["elderReminderMinutes"]?.toIntOrNull()?.let(Restricted::chooseElderReminder)
             Restricted.chooseAllowedFor(kind, allowed)
             if (!editingOnly && on != Restricted.enabled) {
                 Restricted.chooseEnabled(on)
                 if (on) Restricted.start()
             }
             KidsWatch.poke()
+            true
         }
-        return json(state().put("saved", true))
+        return json(state().put("saved", saved).put("kidsLocked", kidsLocked))
     }
 
 
+    private val island by lazy { IslandPreferences.shared(context) }
+
     private fun haloState(): JSONObject = JSONObject()
+        .put("desktopLocked", AerialSettings.homeAppearanceLocked)
         .put("oneRowHome", AerialSettings.oneRowHome)
         .put("peekNextRow", AerialSettings.peekNextRow)
         .put("showAllNames", AerialSettings.showAllNames).put("appNameStyle", AerialSettings.appNameStyle)
         .put("showHomeGreeting", AerialSettings.showHomeGreeting)
+        .put("useCustomGreeting", AerialSettings.useCustomGreeting).put("customGreeting", AerialSettings.customGreeting)
+        .put("hasAvatar", DesktopAvatar.bitmap != null)
+        .put("avatarRevision", DesktopAvatar.file(context).lastModified())
         .put("showHomeTime", AerialSettings.showHomeTime)
         .put("showHomeDate", AerialSettings.showHomeDate)
+        .put("compactDockCorners", AerialSettings.compactDockCorners)
+        .put("clockHours", AerialSettings.clockHours.key)
+        .put("islandEnabled", island.options.enabled)
+        .put("islandMusic", island.options.music)
+        .put("islandTransfers", island.options.transfers)
+        .put("islandUpdates", island.options.updates)
+        .put("islandPosition", island.options.position.id)
+        .put("islandPositions", JSONArray().apply { IslandPosition.entries.forEach { put(JSONArray().put(it.id).put(context.getString(it.label))) } })
+        .put("islandPackages", JSONArray(island.options.musicPackages.sorted()))
         .put("clock24Hour", !twelveHour(context, AerialSettings.clockHours))
         .put("flipClock24Hour", AerialSettings.flipClock24Hour)
         .put("flipClockSeconds", AerialSettings.flipClockSeconds)
         .put("flipClockSecondsStyle", AerialSettings.flipClockSecondsStyle)
         .put("showWeather", AerialSettings.showWeather)
         .put("showLunarDate", AerialSettings.showLunarDate)
+        .put("desktopShortcuts", JSONArray(AerialSettings.desktopShortcuts.map { it.key }))
+        .put("shortcutOptions", JSONArray().apply { DesktopShortcut.entries.forEach { put(JSONArray().put(it.key).put(context.getString(it.label))) } })
         .put("showDeviceCapacity", AerialSettings.showDeviceCapacity)
         .put("wallpaperAlwaysMoves", AerialSettings.wallpaperAlwaysMoves)
         .put("screensaverClock", AerialSettings.screensaverClock)
@@ -772,6 +932,13 @@ class PhoneServer private constructor(private val context: Context, private val 
         .put("version", app.orchard.tv.BuildConfig.VERSION_NAME)
         .put("edition", app.orchard.tv.update.Updates.edition)
 
+    private fun parseShortcuts(raw: String): List<DesktopShortcut>? {
+        if (raw.isEmpty()) return emptyList()
+        val keys = raw.split(',')
+        if (keys.size > DesktopShortcut.LIMIT || keys.distinct().size != keys.size) return null
+        return keys.map { key -> DesktopShortcut.entries.firstOrNull { it.key == key } ?: return null }
+    }
+
     private fun haloSetting(f: Map<String, String>): Response {
         val raw = f["value"].orEmpty()
         fun boolean(): Boolean? = when (raw) { "true" -> true; "false" -> false; else -> null }
@@ -781,6 +948,7 @@ class PhoneServer private constructor(private val context: Context, private val 
             "appNameStyle" -> raw.toIntOrNull()?.takeIf { it in 0..2 }?.let { value -> { AerialSettings.chooseAppNameStyle(value) } }
             "showAllNames" -> boolean()?.let { value -> { AerialSettings.chooseShowAllNames(value) } }
             "showHomeGreeting" -> boolean()?.let { value -> { AerialSettings.chooseShowHomeGreeting(value) } }
+            "customGreeting" -> raw?.let { value -> { AerialSettings.chooseCustomGreeting(value) } }
             "showHomeTime" -> boolean()?.let { value -> { AerialSettings.chooseShowHomeTime(value) } }
             "showHomeDate" -> boolean()?.let { value -> { AerialSettings.chooseShowHomeDate(value) } }
             "clock24Hour" -> boolean()?.let { value -> { AerialSettings.chooseClock24Hour(value) } }
@@ -789,6 +957,21 @@ class PhoneServer private constructor(private val context: Context, private val 
             "flipClockSecondsStyle" -> raw.toIntOrNull()?.takeIf { it in 0..1 }?.let { value -> { AerialSettings.chooseFlipClockSecondsStyle(value) } }
             "showWeather" -> boolean()?.let { value -> { AerialSettings.chooseShowWeather(value) } }
             "showLunarDate" -> boolean()?.let { value -> { AerialSettings.chooseShowLunarDate(value) } }
+            "desktopShortcuts" -> parseShortcuts(raw)?.let { value -> { AerialSettings.chooseDesktopShortcuts(value) } }
+            "clockHours" -> ClockHours.entries.firstOrNull { it.key == raw }?.let { value -> { AerialSettings.chooseClockHours(value) } }
+            "compactDockCorners" -> boolean()?.let { value -> { AerialSettings.chooseCompactDockCorners(value) } }
+            "islandEnabled" -> boolean()?.let { value -> { island.change { it.copy(enabled = value) } } }
+            "islandMusic" -> boolean()?.let { value -> { island.change { it.copy(music = value) } } }
+            "islandTransfers" -> boolean()?.let { value -> { island.change { it.copy(transfers = value) } } }
+            "islandUpdates" -> boolean()?.let { value -> { island.change { it.copy(updates = value) } } }
+            "islandPosition" -> IslandPosition.entries.firstOrNull { it.id == raw }?.let { value -> { island.change { it.copy(position = value) } } }
+            "islandPackages" -> {
+                val packages = raw.split(',').filter(String::isNotEmpty).toSet()
+                val known = AppCatalog.loaded.filter { it.source == null && it.folder == null && it.shortcut == null && it.packageName != context.packageName }.map { it.packageName }
+                if (packages.all { it in known || it in island.options.musicPackages }) {
+                    { island.change { it.copy(musicPackages = packages) } }
+                } else null
+            }
             "showDeviceCapacity" -> boolean()?.let { value -> { AerialSettings.chooseShowDeviceCapacity(value) } }
             "wallpaperAlwaysMoves" -> boolean()?.let { value -> { AerialSettings.chooseWallpaperAlwaysMoves(value) } }
             "screensaverClock" -> boolean()?.let { value -> { AerialSettings.chooseScreensaverClock(value) } }
@@ -801,11 +984,11 @@ class PhoneServer private constructor(private val context: Context, private val 
             "plateStyle" -> raw.toIntOrNull()?.takeIf { it in listOf(0, 1, 2) }?.let { value -> { AerialSettings.choosePlateStyle(value) } }
             "settingsIconPosition" -> raw.toIntOrNull()?.takeIf { it in listOf(0, 1, 2) }?.let { value -> { AerialSettings.chooseSettingsIconPosition(value) } }
             "settingsIconVisibility" -> raw.toIntOrNull()?.takeIf { it in listOf(0, 1, 2) }?.let { value -> { AerialSettings.chooseSettingsIconVisibility(value) } }
-            "clockTextColor" -> raw.toIntOrNull()?.takeIf { it in listOf(0, 1, 2) }?.let { value -> { AerialSettings.chooseClockTextColor(value) } }
+            "clockTextColor" -> raw.toIntOrNull()?.takeIf { it in 0..DesktopText.AUTO }?.let { value -> { AerialSettings.chooseClockTextColor(value) } }
             "clockPosition" -> raw.toIntOrNull()?.takeIf { it in listOf(0, 1, 2, 3) }?.let { value -> { AerialSettings.chooseClockPosition(value) } }
             "clockSizeMode" -> raw.toIntOrNull()?.takeIf { it in listOf(0, 1, 2) }?.let { value -> { AerialSettings.chooseClockSizeMode(value) } }
             "screensaverMinutes" -> raw.toIntOrNull()?.takeIf { it in listOf(0, 2, 5, 10, 20) }?.let { value -> { AerialSettings.chooseScreensaverMinutes(value) } }
-            "uiSounds" -> UiSounds.entries.firstOrNull { it.key == raw }?.let { value -> { AerialSettings.chooseUiSounds(value) } }
+            "uiSounds" -> UiSounds.of(raw)?.let { value -> { AerialSettings.chooseUiSounds(value) } }
             "effects" -> Effects.entries.firstOrNull { it.key == raw }?.let { value -> { AerialSettings.chooseEffects(value) } }
             "focusStyle" -> FocusStyle.entries.firstOrNull { it.key == raw }?.let { value -> { AerialSettings.chooseFocusStyle(value) } }
             "aerialQuality" -> AerialQuality.entries.firstOrNull { it.key == raw }?.let { value -> { AerialSettings.chooseAerialQuality(value) } }
@@ -813,8 +996,12 @@ class PhoneServer private constructor(private val context: Context, private val 
             "videoMinutes" -> raw.toIntOrNull()?.takeIf { it in -1..10080 }?.let { value -> { OnlineRotation.chooseVideoMinutes(value) } }
             else -> null
         }
-        if (change != null) onMain(change)
-        return json(state().put("saved", change != null))
+        val (saved, locked) = onMain {
+            val blocked = AerialSettings.homeAppearanceLocked && DesktopEdits.changesSetting(f["key"])
+            if (!blocked) change?.invoke()
+            (!blocked && change != null) to blocked
+        }
+        return json(state().put("saved", saved).put("desktopLocked", locked))
     }
 
     private fun bytesResponse(mime: String, bytes: ByteArray) = newFixedLengthResponse(Response.Status.OK, mime, ByteArrayInputStream(bytes), bytes.size.toLong())
@@ -842,7 +1029,7 @@ class PhoneServer private constructor(private val context: Context, private val 
         @Synchronized
         fun listen(context: Context): PhoneServer? {
             running?.let { if (it.isAlive) return it }
-            val token = token(context)
+            val token = PhoneAccess.token(context)
             for (port in PORT..PORT + 9) {
                 val server = PhoneServer(context.applicationContext, token, port)
                 val started = runCatching { server.start(ScreensaverVideos.UPLOAD_IDLE_MS, true) }
@@ -864,16 +1051,9 @@ class PhoneServer private constructor(private val context: Context, private val 
         }
 
         // Keep the settings address stable so it can be bookmarked on the same network.
-        private fun token(context: Context): String {
-            val prefs = context.getSharedPreferences("phone_page", Context.MODE_PRIVATE)
-            prefs.getString("token", null)?.takeIf { it.length == 8 }?.let { return it }
-            return newToken().also { prefs.edit().putString("token", it).apply() }
-        }
-
-        private fun newToken(): String {
-            val alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
-            val rnd = SecureRandom()
-            return (1..8).map { alphabet[rnd.nextInt(alphabet.length)] }.joinToString("")
+        @Synchronized fun rotateLink(context: Context) {
+            val next = PhoneAccess.token(context, rotate = true)
+            running?.token = next
         }
 
         fun lanAddress(context: Context): String? {

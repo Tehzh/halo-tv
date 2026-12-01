@@ -121,14 +121,7 @@ object Images {
         return out
     }
 
-    /** [src] under [alpha] black, as a new bitmap: the grid's background. */
-    /** [src] through [tint], baked. */
-    fun tinted(src: Bitmap, tint: android.graphics.ColorFilter): Bitmap {
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
-        Canvas(out).drawBitmap(src, 0f, 0f, android.graphics.Paint().apply { colorFilter = tint })
-        return out
-    }
-
+    /** [src] under [alpha] black, as a new bitmap. */
     fun darkened(src: Bitmap, alpha: Float): Bitmap {
         val out = src.copy(Bitmap.Config.ARGB_8888, true)
         Canvas(out).drawColor(black(alpha))
@@ -139,23 +132,30 @@ object Images {
     fun dither(b: Bitmap) {
         val w = b.width
         val h = b.height
-        val row = IntArray(w)
-        val rnd = Random(7)
-        for (y in 0 until h) {
-            b.getPixels(row, 0, w, 0, y, w, 1)
-            for (x in 0 until w) {
-                val c = row[x]
-                val n = rnd.nextInt(5) - 2
-                val r = clamp(((c shr 16) and 0xFF) + n)
-                val g = clamp(((c shr 8) and 0xFF) + n)
-                val bl = clamp((c and 0xFF) + n)
-                row[x] = (c and 0xFF000000.toInt()) or (r shl 16) or (g shl 8) or bl
+        val rows = minOf(h, 16)
+        val block = IntArray(w * rows)
+        val random = Random(7)
+        val noise = IntArray(4096) { random.nextInt(5) - 2 }
+        var y = 0
+        while (y < h) {
+            val height = minOf(rows, h - y)
+            b.getPixels(block, 0, w, 0, y, w, height)
+            for (dy in 0 until height) {
+                val offset = random.nextInt(noise.size)
+                val start = dy * w
+                for (x in 0 until w) {
+                    val c = block[start + x]
+                    val n = noise[(offset + x) and 4095]
+                    val r = (((c ushr 16) and 255) + n).coerceIn(0, 255)
+                    val g = (((c ushr 8) and 255) + n).coerceIn(0, 255)
+                    val blue = ((c and 255) + n).coerceIn(0, 255)
+                    block[start + x] = (c and 0xff000000.toInt()) or (r shl 16) or (g shl 8) or blue
+                }
             }
-            b.setPixels(row, 0, w, 0, y, w, 1)
+            b.setPixels(block, 0, w, 0, y, w, height)
+            y += height
         }
     }
-
-    private fun clamp(v: Int) = if (v < 0) 0 else if (v > 255) 255 else v
 
     fun boxBlur(px: IntArray, w: Int, h: Int, r: Int) = BoxBlur.apply(px, w, h, r)
 

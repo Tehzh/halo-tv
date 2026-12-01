@@ -4,7 +4,7 @@ import android.content.ComponentName
 import android.graphics.Bitmap
 import android.view.KeyEvent
 import android.view.View
-import org.junit.Assert.assertEquals
+import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,10 +20,12 @@ class HomeInputTest {
         var launched = mutableListOf<String>()
         var menus = mutableListOf<String>()
         var center = 0
+        val shortcuts = mutableListOf<DesktopShortcut>()
         override fun launch(app: AppEntry) { launched.add(app.key) }
         override fun openFolder(folder: AppEntry) {}
         override fun openMenu(app: AppEntry, tile: View) { menus.add(app.key) }
         override fun openControlCenter() { center++ }
+        override fun activateShortcut(shortcut: DesktopShortcut) { shortcuts.add(shortcut) }
         override fun openWallpaperSettings() {}
         override fun openNetworkSettings() {}
         override fun startSaver() {}
@@ -37,6 +39,41 @@ class HomeInputTest {
         return h
     }
     private fun HomeView.key(action: Int, code: Int) { onKey(KeyEvent(action, code)) }
+    @Test fun customButtonsSupportDpadAndReturnToTheOriginTile() {
+        val host = Host()
+        val home = home(host)
+        assertEquals(1, home.topRight.childCount)
+        val actions = listOf(DesktopShortcut.Network, DesktopShortcut.Clean, DesktopShortcut.Input)
+        actions.forEach { assertTrue(LiteSettings.toggleShortcut(it)) }
+        assertFalse(LiteSettings.toggleShortcut(DesktopShortcut.Power))
+        home.applySettings()
+        val labels = (0 until home.topRight.childCount).map { home.topRight.getChildAt(it).contentDescription }
+        assertEquals(actions.map { context.getString(it.label) } + context.getString(R.string.cc_title), labels)
+        fun key(code: Int) { home.key(KeyEvent.ACTION_DOWN, code); home.key(KeyEvent.ACTION_UP, code) }
+        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+        key(KeyEvent.KEYCODE_DPAD_UP)
+        for (action in actions.asReversed()) {
+            key(KeyEvent.KEYCODE_DPAD_LEFT)
+            key(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertEquals(action, host.shortcuts.last())
+        }
+        key(KeyEvent.KEYCODE_DPAD_LEFT)
+        key(KeyEvent.KEYCODE_DPAD_DOWN)
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(listOf("pkg.1"), host.launched)
+        assertEquals(actions.asReversed(), host.shortcuts)
+        assertEquals(0, host.center)
+        Kids.init(context)
+        Kids.chooseAllowed(listOf("pkg.1"))
+        Kids.chooseEnabled(true)
+        Kids.start()
+        home.applySettings()
+        assertEquals(1, home.topRight.childCount)
+        Kids.leave()
+        home.applySettings()
+        assertEquals(4, home.topRight.childCount)
+    }
+
     @Test fun menuOnTileOpensItsMenuForAllIconVisibilityModes() {
         for (mode in 0..2) {
             LiteSettings.chooseSettingsIconVisibility(mode)
@@ -69,6 +106,46 @@ class HomeInputTest {
         home.key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MENU)
         assertEquals(emptyList<String>(), host.menus)
         assertEquals(0, host.center)
+    }
+    @Test fun hiddenOrCoveredToolbarDoesNotInterceptTouchesOrFinishAnEarlierKey() {
+        LiteSettings.chooseSettingsIconVisibility(2)
+        LiteSettings.toggleShortcut(DesktopShortcut.Network)
+        val host = Host()
+        val home = home(host)
+        home.setIconActive(true)
+        fun allClickable(visible: Boolean) = (0 until home.topRight.childCount)
+            .all { home.topRight.getChildAt(it).isClickable == visible }
+        assertTrue(allClickable(false))
+        home.key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP)
+        assertTrue(allClickable(true))
+        home.key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)
+        home.setIconCovered(true)
+        assertTrue(allClickable(false))
+        home.setIconCovered(false)
+        home.key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(0, host.center)
+        home.key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SETTINGS)
+        home.setIconActive(false)
+        home.setIconActive(true)
+        home.key(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SETTINGS)
+        assertEquals(0, host.center)
+    }
+
+    @Test fun settingsKeyOpensOnceOnlyForItsOwnCompletedPress() {
+        val host = Host()
+        val home = home(host)
+        val settings = KeyEvent.KEYCODE_SETTINGS
+        home.key(KeyEvent.ACTION_UP, settings)
+        home.key(KeyEvent.ACTION_DOWN, settings)
+        home.onKey(KeyEvent(1L, 2L, KeyEvent.ACTION_UP, settings, 0, 0, -1, 0, KeyEvent.FLAG_CANCELED))
+        home.key(KeyEvent.ACTION_DOWN, settings)
+        home.key(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT)
+        home.key(KeyEvent.ACTION_UP, settings)
+        assertEquals(0, host.center)
+        home.key(KeyEvent.ACTION_DOWN, settings)
+        home.key(KeyEvent.ACTION_UP, settings)
+        home.key(KeyEvent.ACTION_UP, settings)
+        assertEquals(1, host.center)
     }
     @Test fun menuOnPillOpensControlCenter() {
         val host = Host(); val home = home(host)

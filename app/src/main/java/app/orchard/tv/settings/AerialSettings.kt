@@ -1,8 +1,17 @@
 package app.orchard.tv.settings
 
+import app.orchard.tv.system.BackgroundMemory
+
+import app.orchard.tv.R
+
 import app.orchard.tv.system.Sounds
 
 import android.content.Context
+import android.graphics.Bitmap
+import app.orchard.tv.wallpaper.DesktopText
+import kotlinx.coroutines.launch
+import app.orchard.tv.wallpaper.DesktopAvatar
+import app.orchard.tv.wallpaper.homeGreetingText
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -15,7 +24,6 @@ import app.orchard.tv.guard.GuardSetup
 import app.orchard.tv.system.DeviceClass
 import app.orchard.tv.wallpaper.AerialFormats
 import app.orchard.tv.wallpaper.AerialQuality
-import java.security.MessageDigest
 
 /**
  * How the focused app shows itself, named after tvOS's Accessibility > Increase Contrast > Focus Style.
@@ -31,18 +39,6 @@ enum class FocusStyle(val key: String) {
 
     companion object {
         fun of(key: String?) = entries.firstOrNull { it.key == key } ?: HighContrast
-    }
-}
-
-/**
- * Where interface sounds come from. The TV's own are silent wherever its key sound setting is off,
- * which many TVs ship with (Sony, issue #160; #169), so that is not the default there.
- */
-enum class UiSounds(val key: String) {
-    Tv("tv"), Aerial("aerial"), Soft("soft"), Crystal("crystal"), Off("off");
-
-    companion object {
-        fun of(key: String?) = entries.firstOrNull { it.key == key }
     }
 }
 
@@ -124,8 +120,9 @@ object AerialSettings {
      */
     private var chosenColumns by mutableIntStateOf(DEFAULT_HOME_COLUMNS)
 
-    /** The number chosen; [Restricted.COLUMNS] in Kids and Elders mode, for bigger tiles from the sofa. */
-    val homeColumns: Int get() = if (Restricted.active) Restricted.COLUMNS else chosenColumns
+    val homeColumns: Int get() = if (Restricted.active) Restricted.desktop.columns(Restricted.elderHome) else chosenColumns
+    val homeDockSize: Int get() = if (Restricted.active) 2 else dockSize
+    val homeAppearanceLocked: Boolean get() = homeLocked || (Restricted.elderHome && Restricted.desktop.locked)
 
     /**
      * Home shows only its first this many tiles, for trying a nearly empty Home on a TV that has
@@ -159,12 +156,32 @@ object AerialSettings {
 
     /** Individual visibility controls for the desktop clock. */
     var showHomeGreeting by mutableStateOf(true); private set
+    var useCustomGreeting by mutableStateOf(false); private set
+    var customGreeting by mutableStateOf(""); private set
+    var homeAvatar by mutableStateOf<Bitmap?>(null); private set
+
+    fun refreshHomeAvatar() { homeAvatar = DesktopAvatar.bitmap }
+
+    fun chooseCustomGreeting(text: String) {
+        customGreeting = homeGreetingText(text)
+        useCustomGreeting = customGreeting.isNotEmpty()
+        showHomeGreeting = true
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            putBoolean("show_home_greeting", true)
+            putBoolean("use_custom_greeting", useCustomGreeting)
+            putString("custom_greeting", customGreeting)
+        }
+    }
     var showHomeTime by mutableStateOf(true); private set
     var showHomeDate by mutableStateOf(true); private set
 
     fun chooseShowHomeGreeting(value: Boolean) {
         showHomeGreeting = value
-        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putBoolean("show_home_greeting", value) }
+        useCustomGreeting = false
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            putBoolean("show_home_greeting", value)
+            putBoolean("use_custom_greeting", false)
+        }
     }
 
     fun chooseShowHomeTime(value: Boolean) {
@@ -201,11 +218,12 @@ object AerialSettings {
     var clockRight by mutableStateOf(false); private set
     var clockPosition by mutableStateOf(0); private set
     var clockSizeMode by mutableStateOf(1); private set
-    var clockTextColor by mutableStateOf(0); private set
+    var clockTextColor by mutableStateOf(DesktopText.AUTO); private set
 
     /** 0: beside the greeting, 1: Home's usual right position, 2: upper-right corner. */
     var settingsIconPosition by mutableStateOf(1); private set
     var settingsIconVisibility by mutableIntStateOf(0); private set
+    var desktopShortcuts by mutableStateOf(emptyList<DesktopShortcut>()); private set
 
     /** The date and weather over a big clock above the top row, instead of one small line in the corner. */
     var largeClock by mutableStateOf(true); private set
@@ -230,7 +248,7 @@ object AerialSettings {
     var showWeather by mutableStateOf(true); private set
 
     /** Show the Chinese lunar date in the Home clock. */
-    var showLunarDate by mutableStateOf(false); private set
+    var showLunarDate by mutableStateOf(true); private set
 
     /** Show the TV's available memory and internal storage below the Home clock. */
     var showDeviceCapacity by mutableStateOf(true); private set
@@ -264,7 +282,6 @@ object AerialSettings {
      * no number keys, and a child watching sees nothing on screen to copy (issue #368).
      */
     var pinArrows by mutableStateOf(false); private set
-    private var pinHash: String? = null
     private var unlockedUntil = 0L
     private const val UNLOCK_MS = 10 * 60 * 1000L
 
@@ -305,6 +322,7 @@ object AerialSettings {
         if (started) return
         started = true
         app = context.applicationContext
+        ParentPin.init(context)
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         chosenFocusStyle = FocusStyle.of(prefs.getString("focus_style", FocusStyle.ClassicGlassSlide.key))
         pinnedSources = prefs.getStringSet("pinned_sources", null)?.toSet() ?: emptySet()
@@ -312,13 +330,14 @@ object AerialSettings {
         cecSwitch = prefs.getBoolean("cec_switch", false)
         bootSource = prefs.getString("boot_source", null)
         bootApp = prefs.getString("boot_app", null)
-        pinHash = prefs.getString("pin_hash", null)
-        pinSet = pinHash != null
+        pinSet = prefs.contains("pin_hash")
         pinArrows = prefs.getBoolean("pin_arrows", false)
         oneRowHome = prefs.getBoolean("one_row_home", true)
         peekNextRow = prefs.getBoolean("peek_next_row", false)
         chosenColumns = prefs.getInt("home_columns", DEFAULT_HOME_COLUMNS).takeIf { it in HOME_COLUMNS } ?: DEFAULT_HOME_COLUMNS
         showHomeGreeting = prefs.getBoolean("show_home_greeting", true)
+        customGreeting = homeGreetingText(prefs.getString("custom_greeting", "").orEmpty())
+        useCustomGreeting = showHomeGreeting && customGreeting.isNotEmpty() && prefs.getBoolean("use_custom_greeting", false)
         showHomeTime = prefs.getBoolean("show_home_time", true)
         showHomeDate = prefs.getBoolean("show_home_date", true)
         clock24Hour = prefs.getBoolean("clock_24_hour", true)
@@ -330,10 +349,10 @@ object AerialSettings {
         largeClock = prefs.getBoolean("large_clock", true)
         clockPosition = prefs.getInt("clock_position", if (clockRight) 1 else 0).coerceIn(0, 3)
         clockSizeMode = if (prefs.contains("clock_size_mode_v2")) prefs.getInt("clock_size_mode_v2", 0).coerceIn(0, 2) else (prefs.getInt("clock_size_mode", if (largeClock) 1 else 0) - 1).coerceIn(0, 1)
-        largeClock = true
-        clockTextColor = prefs.getInt("clock_text_color", 0).coerceIn(0, 2)
+        clockTextColor = prefs.getInt("clock_text_color", DesktopText.AUTO).coerceIn(0, DesktopText.AUTO)
         settingsIconPosition = prefs.getInt("settings_icon_position", 1).coerceIn(0, 2)
         settingsIconVisibility = prefs.getInt("settings_icon_visibility", if (prefs.getBoolean("settings_icon_auto_fade", true)) 1 else 0).coerceIn(0, 2)
+        desktopShortcuts = DesktopShortcut.decode(prefs.getString(DesktopShortcut.PREF_KEY, null))
         clockHours = if (prefs.contains("clock_hours")) ClockHours.of(prefs.getString("clock_hours", null))
             else if (clock24Hour) ClockHours.H24 else ClockHours.H12
         homeLocked = prefs.getBoolean("home_locked", false)
@@ -354,7 +373,7 @@ object AerialSettings {
             ?: if (prefs.contains("ui_sounds") && !prefs.getBoolean("ui_sounds", true)) UiSounds.Off else UiSounds.Soft
         backStartsScreensaver = prefs.getBoolean("back_starts_screensaver", true)
         autoCleanIdle = prefs.getBoolean("auto_clean_idle", true)
-        screensaverMinutes = prefs.getInt("screensaver_minutes", DEFAULT_SCREENSAVER_MINUTES)
+        screensaverMinutes = prefs.getInt("screensaver_minutes", DEFAULT_SCREENSAVER_MINUTES).takeIf { it in screensaverChoices } ?: DEFAULT_SCREENSAVER_MINUTES
         aerialQuality = AerialQuality.of(prefs.getString("aerial_quality", null))
         videoWallpaperMuted = prefs.getBoolean("video_wallpaper_muted", true)
         videoWallpaperFit = prefs.getBoolean("video_wallpaper_fit", false)
@@ -380,7 +399,7 @@ object AerialSettings {
     val locked: Boolean get() = pinSet && SystemClock.elapsedRealtime() > unlockedUntil
 
     fun unlock(pin: String): Boolean {
-        if (hash(pin) != pinHash) return false
+        if (!pinMatches(pin)) return false
         unlockedUntil = SystemClock.elapsedRealtime() + UNLOCK_MS
         return true
     }
@@ -388,21 +407,20 @@ object AerialSettings {
     fun relock() { unlockedUntil = 0L }
 
     /** Whether [pin] is the PIN, without unlocking anything: for leaving Kids mode and its time limits. */
-    fun pinMatches(pin: String): Boolean = pinHash != null && hash(pin) == pinHash
+    fun pinError(): Int = if (ParentPin.cooling(app.getSharedPreferences(PREFS, Context.MODE_PRIVATE))) R.string.pin_cooldown else R.string.pin_wrong
+
+    fun pinMatches(pin: String, remote: Boolean = false): Boolean = ParentPin.matches(app.getSharedPreferences(PREFS, Context.MODE_PRIVATE), pin, remote)
 
     /** Sets the PIN, digits or [arrows] (U, D, L, R), or turns it off with null. */
     fun choosePin(pin: String?, arrows: Boolean = false) {
-        pinHash = pin?.let(::hash)
-        pinSet = pinHash != null
+        ParentPin.set(app.getSharedPreferences(PREFS, Context.MODE_PRIVATE), pin, arrows)
+        pinSet = pin != null
         pinArrows = pin != null && arrows
         // Locked from the start: a parent who sets the PIN and hands the remote over expects it
         // to hold at once, not after the next Home press (issue #718).
         unlockedUntil = 0L
-        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putString("pin_hash", pinHash); putBoolean("pin_arrows", pinArrows) }
     }
 
-    private fun hash(pin: String): String =
-        MessageDigest.getInstance("SHA-256").digest("aerial:$pin".toByteArray()).joinToString("") { "%02x".format(it) }
 
     fun chooseOneRowHome(on: Boolean) {
         oneRowHome = on
@@ -458,21 +476,40 @@ object AerialSettings {
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putInt("settings_icon_visibility", settingsIconVisibility) }
     }
 
+    fun chooseDesktopShortcuts(shortcuts: List<DesktopShortcut>) {
+        val next = shortcuts.distinct()
+        if (next.size > DesktopShortcut.LIMIT || next == desktopShortcuts) return
+        desktopShortcuts = next
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            if (next.isEmpty()) remove(DesktopShortcut.PREF_KEY)
+            else putString(DesktopShortcut.PREF_KEY, next.joinToString(",") { it.key })
+        }
+    }
+
+    fun toggleDesktopShortcut(shortcut: DesktopShortcut) {
+        val current = desktopShortcuts
+        chooseDesktopShortcuts(if (shortcut in current) current - shortcut else current + shortcut)
+    }
+
     fun chooseClockTextColor(value: Int) {
-        clockTextColor = value.coerceIn(0, 2)
+        clockTextColor = value.coerceIn(0, DesktopText.AUTO)
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putInt("clock_text_color", clockTextColor) }
     }
 
     fun chooseClockPosition(value: Int) {
         clockPosition = value.coerceIn(0, 3)
-        chooseClockRight(clockPosition == 1)
-        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putInt("clock_position", clockPosition) }
+        clockRight = clockPosition == 1
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            putInt("clock_position", clockPosition); putBoolean("clock_right", clockRight)
+        }
     }
 
     fun chooseClockSizeMode(value: Int) {
         clockSizeMode = value.coerceIn(0, 2)
-        chooseLargeClock(true)
-        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putInt("clock_size_mode_v2", clockSizeMode) }
+        largeClock = true
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            putInt("clock_size_mode_v2", clockSizeMode); putBoolean("large_clock", true)
+        }
     }
 
     fun chooseClockRight(on: Boolean) {
@@ -541,6 +578,7 @@ object AerialSettings {
     }
 
     fun chooseShowDeviceCapacity(on: Boolean) {
+        if (!on) BackgroundMemory.clear()
         showDeviceCapacity = on
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putBoolean("show_device_capacity", on) }
     }
@@ -562,6 +600,7 @@ object AerialSettings {
     }
 
     fun chooseScreensaverMinutes(minutes: Int) {
+        if (minutes !in screensaverChoices) return
         screensaverMinutes = minutes
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putInt("screensaver_minutes", minutes) }
         GuardSetup.setSystemScreensaverOff(app, minutes == NEVER)

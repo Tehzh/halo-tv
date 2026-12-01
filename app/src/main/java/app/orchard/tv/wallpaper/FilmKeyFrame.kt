@@ -49,6 +49,13 @@ internal object FilmKeyFrame {
     /** A decoded frame, with what it cost, for the diagnostics log. */
     class Frame(val bitmap: Bitmap, val timeMs: Long, val codec: String, val readMs: Long, val decodeMs: Long, val convertMs: Long, val sampleBytes: Int, val indexKept: Boolean)
 
+    /** Earliest whole millisecond at or after this decoded sync sample, for the player seek. */
+    internal fun resumePositionMs(sampleTimeUs: Long): Long {
+        if (sampleTimeUs <= 0L) return 0L
+        // Rounding down can make the MP4 extractor start a whole keyframe interval earlier.
+        return 1L + (sampleTimeUs - 1L) / 1_000L
+    }
+
     /**
      * The key frame of [uri] nearest [atMs] at [w]×[h], read through [source] under cache [key].
      * Blocking; throws on failure, and on interrupt between steps.
@@ -59,7 +66,7 @@ internal object FilmKeyFrame {
         val sample = readKeySample(source, uri, key, atMs * 1000)
         val read = SystemClock.elapsedRealtime()
         val decoded = decodeSample(sample, w, h)
-        return Frame(decoded.bitmap, sample.timeUs / 1000, decoded.codec, read - started, decoded.decodeMs, decoded.convertMs, sample.bytes.size, kept != null)
+        return Frame(decoded.bitmap, resumePositionMs(sample.timeUs), decoded.codec, read - started, decoded.decodeMs, decoded.convertMs, sample.bytes.size, kept != null)
     }
 
     /**

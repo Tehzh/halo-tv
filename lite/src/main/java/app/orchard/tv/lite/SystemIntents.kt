@@ -44,22 +44,14 @@ object SystemIntents {
 
     private fun networkCandidates(context: Context, ethernet: Boolean): List<Intent> = listOf(
         *TclMs901Pages.network(context),
-        // Letv: the network page is a tab inside its own settings, and com.android.settings is not
-        // installed at all, so Settings.ACTION_WIFI_SETTINGS went nowhere (S40 Air, Android 4.3).
-        // openNetworkPanel shows that page itself where the TV has it.
-        Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.stv.t2.globalsetting", "com.stv.t2.globalsetting.GlobalSettingActivity")),
         *listOfNotNull(hisenseNetworkSettingsIntent(context)).toTypedArray(),
         *listOfNotNull(Intent("com.xiaomi.mitv.settings.ETHERNET_SETTINGS").setPackage("com.xiaomi.mitv.settings").takeIf { ethernet }).toTypedArray(),
         Intent("com.xiaomi.mitv.settings.WIFI_SETTINGS").setComponent(ComponentName("com.xiaomi.mitv.settings", "com.xiaomi.mitv.settings.wifi.MitvWifiActivity")),
         Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.android.tv.settings", "com.android.tv.settings.connectivity.NetworkActivity")),
         Intent(Settings.ACTION_WIFI_SETTINGS),
         Intent(Settings.ACTION_WIRELESS_SETTINGS),
-        Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.baofengtv.settings", "com.baofengtv.settings.MainActivity")),
         Intent("com.pptv.intent.action.WIFI_ACTIVITY").setComponent(ComponentName("com.pptv.setting", "com.pptv.setting.wifi.WifiWorkActivity")),
-        Intent(Settings.ACTION_SETTINGS),
-        Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.tcl.settings", "com.tcl.settings.ui.MainActivity")),
         Intent("android.intent.action.WIFISETTING").setPackage("com.tcl.settings"),
-        Intent(Intent.ACTION_MAIN).setComponent(ComponentName("com.tcl.settings", "com.tcl.settings.MainActivity")),
     )
 
     // Same OEM network category as SystemProbe (#760), not the direct Wi-Fi list.
@@ -178,7 +170,12 @@ object SystemIntents {
             if (runCatching { context.startService(key) }.getOrNull() != null) return true
         }
         // Preserve the priority of working Skyworth/Coocaa routes on MStar-based televisions.
-        return openMstarInputPicker(context, includeFoxconn = false)
+        if (openMstarInputPicker(context, includeFoxconn = false)) return true
+        // Guomei TV's Cultraview player answers this action (Aerial #1712).
+        val cultraview = Intent("com.cultraview.common.signalsource").setPackage("com.cultraview.livetv")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val player = runCatching { pm.resolveActivity(cultraview, 0)?.activityInfo }.getOrNull()
+        return player?.exported == true && runCatching { context.startActivity(cultraview) }.isSuccess
     }
 
     private val MSTAR_PACKAGES = listOf("com.mstar.tvsetting", "com.mstar.tv.tvplayer.ui")
@@ -246,7 +243,7 @@ object SystemIntents {
     /**
      * Letv's own network page — 无线网络 / 有线网络 — shown as its remote's network key shows it
      * (S40 Air, Android 4.3, verified). False where the TV has no such panel, which is where
-     * [openNetwork] tries activity routes.
+     * [openNetworkPage] tries activity routes.
      */
     fun openNetworkPanel(context: Context): Boolean = letvPanel(context, "com.letv.action.network")
 
@@ -315,8 +312,9 @@ object SystemIntents {
     fun openSettings(context: Context): Boolean = openSettingsPanel(context) ||
         tryStart(context, settingsCandidates(context)) || tryStart(context, discoveredSettings(context))
 
-    fun openNetwork(context: Context, ethernet: Boolean = false): Boolean = openNetworkPanel(context) ||
-        tryStart(context, networkCandidates(context, ethernet)) || openSettings(context)
+    /** Tries the network page. The caller handles parental verification for full system settings. */
+    fun openNetworkPage(context: Context, ethernet: Boolean = false): Boolean = openNetworkPanel(context) ||
+        tryStart(context, networkCandidates(context, ethernet))
 
     fun openApplicationDetails(context: Context, pkg: String): Boolean = tryStart(context, listOf(
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)),

@@ -6,6 +6,7 @@ import app.orchard.tv.R
 
 import android.graphics.Bitmap
 import android.view.SurfaceView
+import app.orchard.tv.ui.components.VideoFrameTexture
 import android.view.TextureView
 import android.view.View
 import androidx.compose.animation.core.Animatable
@@ -35,6 +36,8 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import app.orchard.tv.ui.home.LocalVideoSurfacePolicy.Output
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -146,28 +149,30 @@ fun VideoWallpaper(
     behindApp: Boolean = false,
     releaseForPicker: Boolean = false,
 ) {
+    val openedTurn = remember { Wallpapers.playlistTurn }
     val gridSettledNow by rememberUpdatedState(gridSettled)
     val context = LocalContext.current
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var surface by remember { mutableStateOf<View?>(null) }
-    val textureCandidate = remember { LocalVideoSurfacePolicy.candidate(context) }
-    val libraryKey = Wallpapers.items.mapNotNull { it.id.takeIf { id -> id.startsWith(Wallpapers.VIDEO_PREFIX) } }
-    var outputReady by remember(Wallpapers.selectedId, libraryKey) { mutableStateOf(!textureCandidate) }
-    var textureOutput by remember(Wallpapers.selectedId, libraryKey) { mutableStateOf(false) }
-    LaunchedEffect(Wallpapers.selectedId, libraryKey) {
+    val mstarCompositor = remember(context) { LocalVideoSurfacePolicy.affectedMstar(context) }
+    val textureCandidate = remember { mstarCompositor || LocalVideoSurfacePolicy.candidate(context) }
+    val selection = Wallpapers.selectedId
+    val libraryKey = if (selection == Wallpapers.VIDEOS) Wallpapers.items.mapNotNull {
+        it.id.takeIf { id -> id.startsWith(Wallpapers.VIDEO_PREFIX) }
+    } else emptyList()
+    var outputMode by remember(selection, libraryKey) { mutableStateOf(if (textureCandidate) Output.Probe else Output.Surface) }
+    val outputReady = outputMode != Output.Probe
+    val textureOutput = outputMode == Output.Texture
+    LaunchedEffect(selection, libraryKey) {
         if (textureCandidate) {
-            textureOutput = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
-                LocalVideoSurfacePolicy.choose(Wallpapers.videoFilms())
+            outputMode = kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
+                LocalVideoSurfacePolicy.outputFor(Wallpapers.videoFilms(selection), mstarCompositor)
             }
-            outputReady = true
-            DiagLog.i("local video output: ${if (textureOutput) "SDR TextureView compatibility" else "SurfaceView (HDR/4K/unknown retained)"}")
+            DiagLog.i("local video output (file): $outputMode")
         }
     }
     var showing by remember { mutableStateOf(false) }
     var returnShield by remember { mutableStateOf<WallpaperReturnShield?>(null) }
-    LaunchedEffect(Wallpapers.backdrop, returnShield) {
-        returnShield?.fallback(Wallpapers.backdrop?.asAndroidBitmap())
-    }
     // The film's width over its height as shown (turned upright), 0 until its first frame says.
     var shape by remember { mutableStateOf(Wallpapers.videoSpot()?.first?.let { filmShapes[it] }) }
     var idle by remember { mutableStateOf(false) }
@@ -196,12 +201,23 @@ fun VideoWallpaper(
     val behindAppNow by rememberUpdatedState(behindApp)
     val standInNow by rememberUpdatedState(standIn)
     val playNow by rememberUpdatedState(play)
+    val waitingForTracks = outputMode == Output.AwaitTracks
+    LaunchedEffect(waitingForTracks, player, play, keep) {
+        val pendingPlayer = player
+        if (waitingForTracks && pendingPlayer != null && play && keep) {
+            delay(3_000)
+            if (outputMode == Output.AwaitTracks && player === pendingPlayer) {
+                val tracks = LocalVideoSurfacePolicy.selectedOutput(pendingPlayer.currentTracks)
+                outputMode = if (pendingPlayer.mediaItemCount == 1 && tracks == Output.Texture) Output.Texture else Output.Surface
+                DiagLog.i("local video output (track wait expired): $outputMode")
+            }
+        }
+    }
     val lastInputNow by rememberUpdatedState(lastInputAt)
     val scope = rememberCoroutineScope()
     val frames = remember { WallpaperFrameEpoch() }
 
     fun coverReturn() {
-        returnShield?.fallback(Wallpapers.backdrop?.asAndroidBitmap())
         returnShield?.cover()
     }
 
@@ -223,12 +239,15 @@ fun VideoWallpaper(
 
     fun release() {
         coverReturn()
-        player?.let { p -> p.currentMediaItem?.mediaId?.let { Wallpapers.leaveVideoFilm(it, p.currentPosition) } }
+        if (selection == Wallpapers.selectedId && openedTurn == Wallpapers.playlistTurn) {
+            player?.let { p -> p.currentMediaItem?.mediaId?.let { Wallpapers.leaveVideoFilm(it, p.currentPosition) } }
+        }
         frames.invalidate()
         home.frameReady = false
         val oldPlayer = player
         player = null
         home.player = null
+        (surface as? VideoFrameTexture)?.bind(null)
         oldPlayer?.release()
         showing = false
         Wallpapers.freezeFilmFrost()
@@ -266,7 +285,9 @@ fun VideoWallpaper(
             setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
             home.player = this
             setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, false)
-            volume = if (AerialSettings.videoWallpaperMuted) 0f else 1f
+            // Some TVs start rendering the audio track seconds before the visible video.
+            // Start muted even when wallpaper sound is enabled; the first frame enables it.
+            volume = 0f
             repeatMode = Player.REPEAT_MODE_ALL
             // Filled to the edges whatever its shape: a wallpaper has no bars.
             videoScalingMode = scalingFor(shape, AerialSettings.videoWallpaperFit)
@@ -275,23 +296,46 @@ fun VideoWallpaper(
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (player === this@apply && playbackState == Player.STATE_IDLE) {
+                        (surface as? VideoFrameTexture)?.forgetFrame()
                         rendered = false
                         home.frameReady = false
                         showing = false
                     }
                 }
                 override fun onRenderedFirstFrame() {
-                    if (player !== this@apply) return
-                    home.frameReady = true
-                    resumePolicy.frameRendered()
-                    playbackRecovery.frameRendered()
-                    if (playbackRequestedAt > 0L) {
-                        DiagLog.i("video wallpaper first frame in ${android.os.SystemClock.elapsedRealtime() - playbackRequestedAt} ms")
-                        playbackRequestedAt = 0L
+                    if (player !== this@apply || surface == null || outputMode == Output.AwaitTracks) return
+                    fun present() {
+                        if (player !== this@apply || playbackState == Player.STATE_IDLE || !keepNow) return
+                        home.frameReady = true
+                        resumePolicy.frameRendered()
+                        playbackRecovery.frameRendered()
+                        if (playbackRequestedAt > 0L) {
+                            DiagLog.i("video wallpaper first frame in ${android.os.SystemClock.elapsedRealtime() - playbackRequestedAt} ms")
+                            playbackRequestedAt = 0L
+                        }
+                        rendered = true
+                        showing = isPlaying
+                        returnShield?.renderedFrame()
                     }
-                    rendered = true
-                    showing = isPlaying
-                    returnShield?.renderedFrame()
+                    val texture = surface as? VideoFrameTexture
+                    val traceStart = playbackRequestedAt
+                    if (mstarCompositor && traceStart > 0L) DiagLog.i("local decoder first frame (output=$outputMode)")
+                    if (texture == null) present() else texture.onNextBuffer {
+                        if (surface === texture && player === this@apply) {
+                            if (traceStart > 0L) DiagLog.i("local texture latched a buffer in ${android.os.SystemClock.elapsedRealtime() - traceStart} ms")
+                            present()
+                        }
+                    }
+                }
+
+                override fun onTracksChanged(tracks: Tracks) {
+                    if (home.player !== this@apply || outputMode != Output.AwaitTracks) return
+                    val decision = if (mediaItemCount == 1) LocalVideoSurfacePolicy.selectedOutput(tracks) else Output.Surface
+                    if (decision == Output.AwaitTracks) return
+                    outputMode = decision
+                    val group = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                    val format = group?.let { g -> (0 until g.length).firstOrNull(g::isTrackSelected)?.let(g::getTrackFormat) }
+                    DiagLog.i("local video output (selected track): $decision; ${format?.sampleMimeType} ${format?.codecs} ${format?.width}x${format?.height} ${format?.colorInfo}")
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -316,11 +360,12 @@ fun VideoWallpaper(
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                     if (home.player !== this@apply) return
                     val id = mediaItem?.mediaId ?: return
+                    (surface as? VideoFrameTexture)?.forgetFrame()
                     frames.begin(id)
                     if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
                         rendered = false; home.frameReady = false; showing = false
                     }
-                    if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED || Wallpapers.backdrop == null) stagePoster(id)
+                    if (Wallpapers.backdrop == null || reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) stagePoster(id)
                     shape = filmShapes[id]
                     videoScalingMode = scalingFor(shape, AerialSettings.videoWallpaperFit)
                     if (surface is TextureView || copyGlassPossible || reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) return
@@ -343,6 +388,13 @@ fun VideoWallpaper(
                     DiagLog.i("video wallpaper failed (${error.errorCodeName})")
                     // Behind an app or a screensaver the decoder is theirs: no retry.
                     if (!keepNow) return
+                    if (mstarCompositor && (outputMode == Output.Texture || outputMode == Output.AwaitTracks)) {
+                        DiagLog.i("local decoder failed with output=$outputMode; retrying the original output")
+                        release()
+                        outputMode = Output.Surface
+                        restart++
+                        return
+                    }
                     scope.launch { cover.snapTo(0f) }
                     val nowMs = android.os.SystemClock.elapsedRealtime()
                     if (lastFailureNotice == 0L || nowMs - lastFailureNotice >= 30_000L) {
@@ -386,8 +438,10 @@ fun VideoWallpaper(
         }
     }
 
-    LaunchedEffect(player, shape, AerialSettings.videoWallpaperMuted, AerialSettings.videoWallpaperFit) {
-        player?.volume = if (AerialSettings.videoWallpaperMuted) 0f else 1f
+    LaunchedEffect(player, home.frameReady, AerialSettings.videoWallpaperMuted) {
+        player?.volume = if (home.frameReady && !AerialSettings.videoWallpaperMuted) 1f else 0f
+    }
+    LaunchedEffect(player, shape, AerialSettings.videoWallpaperFit) {
         player?.videoScalingMode = scalingFor(shape, AerialSettings.videoWallpaperFit)
         (surface as? TextureView)?.let { view -> player?.let { fitLocalTexture(view, it.videoSize, AerialSettings.videoWallpaperFit) } }
     }
@@ -434,9 +488,14 @@ fun VideoWallpaper(
         catchUp?.cancel()
         val token = frames.begin(film)
         catchUp = scope.launch {
-            frameOf(film, at, held = false)?.let { (frame, _) ->
-                Wallpapers.useLiveFrame(frame, film, at) {
+            frameOf(film, at, held = false)?.let { (frame, frameMs) ->
+                val applied = Wallpapers.useLiveFrame(frame, film, frameMs) {
                     frames.accepts(token) && !keepNow && (player == null || player?.playbackState == Player.STATE_IDLE) && Wallpapers.videoLeftSpot() == (film to at)
+                }
+                // A software keyframe may be a different shot. Restart at the displayed timestamp.
+                if (applied && player === p && !keepNow && frames.accepts(token) &&
+                    p.playbackState == Player.STATE_IDLE && p.currentMediaItem?.mediaId == film && frameMs != at) {
+                    p.seekTo(frameMs)
                 }
             }
         }
@@ -458,7 +517,7 @@ fun VideoWallpaper(
         val epoch = frames.current()
         // Keep Halo's short decoder handoff budget. Never hold another app's decoder for a
         // retriever/software read; a slower capture catches up after release in letGo().
-        val frame = surface?.takeIf { screenShaped(shape?.shape ?: 0f) }
+        val frame = surface?.takeIf { it is TextureView || screenShaped(shape?.shape ?: 0f) }
             ?.let { withTimeoutOrNull(350) { copyWallpaperTransition(it) } } ?: return false
         if (player !== p || !frames.accepts(epoch) || keepNow) { frame.recycle(); return false }
         Wallpapers.showLiveFrame(frame)
@@ -561,13 +620,21 @@ fun VideoWallpaper(
             if (!home.frameReady) playbackRequestedAt = android.os.SystemClock.elapsedRealtime()
             val p = player ?: open()?.also { player = it; home.player = it } ?: return@LaunchedEffect
             DiagLog.i("video wallpaper starts (${p.currentMediaItem?.mediaId} at ${p.currentPosition} ms, idle $idle)")
-            if (p.playbackState == Player.STATE_IDLE) p.prepare()
+            afterSleep(p, "video wallpaper")
+            if (p.playbackState == Player.STATE_IDLE) {
+                frames.begin(p.currentMediaItem?.mediaId)
+                p.prepare()
+            }
             p.playWhenReady = true
             val firstFrame = withTimeoutOrNull(8_000) { snapshotFlow { home.frameReady }.first { it } }
             if (firstFrame == null) {
                 DiagLog.i("video wallpaper: no rendered first frame after 8 s")
                 if (keepNow && playNow && recoveryAttempts < 2) {
                     recoveryAttempts++
+                    if (outputMode == Output.Texture) {
+                        DiagLog.i("local texture did not present a buffer; retrying the original output")
+                        outputMode = Output.Surface
+                    }
                     release()
                     delay(800)
                     restart++
@@ -639,26 +706,25 @@ fun VideoWallpaper(
         }
     }
 
-    if (outputReady) key(textureOutput) {
+    if (outputReady && !waitingForTracks) key(textureOutput) {
         AndroidView(
             modifier = Modifier.fillMaxSize().coverShape(if (AerialSettings.videoWallpaperFit) 0f else shape?.view ?: 0f),
             factory = { ctx ->
                 val content: View
                 val output: View
                 if (textureOutput) {
-                    output = object : TextureView(ctx) {
-                        override fun onWindowVisibilityChanged(visibility: Int) {
-                            super.onWindowVisibilityChanged(visibility)
-                            if (visibility != View.VISIBLE && surface === this) {
-                                coverReturn(); home.frameReady = false; showing = false
-                                scope.launch { cover.snapTo(0f) }
-                            }
-                        }
-                    }.apply {
-                        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                            player?.let { fitLocalTexture(this, it.videoSize, AerialSettings.videoWallpaperFit) }
-                        }
+                    fun hidden(view: View) {
+                        if (surface !== view) return
+                        coverReturn()
+                        home.frameReady = false
+                        showing = false
+                        scope.launch { cover.snapTo(0f) }
                     }
+                    val texture = VideoFrameTexture(ctx, ::hidden)
+                    texture.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        player?.let { fitLocalTexture(texture, it.videoSize, AerialSettings.videoWallpaperFit) }
+                    }
+                    output = texture
                     content = output
                 } else {
                     val slot = FilmSlot(ctx)
@@ -676,24 +742,23 @@ fun VideoWallpaper(
                     })
                 }
                 WallpaperReturnShield(
-                    ctx, content, keepPosterUntilFirstFrame = !textureOutput &&
-                        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N,
-                    protectInitialSurface = !textureOutput && android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N,
+                    ctx, content, keepPosterUntilFirstFrame = true,
+                    currentPoster = { Wallpapers.backdrop?.asAndroidBitmap() },
+                    protectInitialSurface = (!textureOutput || mstarCompositor) && android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N,
                 ).also { shield ->
                     returnShield = shield
-                    shield.fallback(Wallpapers.backdrop?.asAndroidBitmap())
+                    shield.refreshCoveredPoster()
                     surface = output
                     player?.bindLocalVideoSurface(output)
                 }
             },
-            update = { shield ->
-                if (shield.awaitingInitialFrame()) shield.fallback(Wallpapers.backdrop?.asAndroidBitmap())
-            },
+            update = { it.refreshCoveredPoster() },
             onRelease = { oldShield ->
                 // A keyed output replacement may attach before the previous AndroidView releases.
                 // Its late disposal must not clear the new player output or first-frame state.
                 if (returnShield === oldShield) {
                     when (val old = surface) {
+                        is VideoFrameTexture -> old.bind(null)
                         is TextureView -> player?.clearVideoTextureView(old)
                         is SurfaceView -> player?.clearVideoSurfaceView(old)
                     }
@@ -751,7 +816,7 @@ private const val SHAPE_SLACK = 0.02f
  * no software decoder, a green frame).
  */
 internal suspend fun keyFrameOfVideo(context: android.content.Context, id: String, atMs: Long, w: Int, h: Int): Pair<Bitmap, Long>? {
-    val film = withContext(Dispatchers.IO) { ScreensaverVideos.all(context).firstOrNull { it.id == id } } ?: return null
+    val film = withContext(Dispatchers.IO) { ScreensaverVideos.find(context, id) } ?: return null
     val started = android.os.SystemClock.elapsedRealtime()
     val frame = try {
         withTimeoutOrNull(VIDEO_KEY_FRAME_MS) { AerialStream.keyFrameOfFile(film.file, id, atMs, w, h) }
@@ -780,6 +845,7 @@ private const val VIDEO_KEY_FRAME_MS = 4_000L
 
 private fun ExoPlayer.bindLocalVideoSurface(view: View) {
     when (view) {
+        is VideoFrameTexture -> view.bind(this)
         is TextureView -> setVideoTextureView(view)
         is SurfaceView -> setVideoSurfaceView(view)
     }

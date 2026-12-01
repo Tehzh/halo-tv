@@ -1,3 +1,5 @@
+> 历史版本说明（3.2.1）。当前构建入口请见根目录 README.md。
+
 # HaloTV 3.2.1 · 守护恢复与 Lite 系统入口修复
 
 本次发布 Standard、Guard、Lite 三个独立版，沿用 HaloTV 独立包名和签名。Standard / Guard 内部号 **217**，Lite **72**；可覆盖同类型独立版，包括上一批 3.2 测试包。

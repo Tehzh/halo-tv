@@ -156,4 +156,13 @@ class LayoutStoreTest {
         assertEquals(listOf(xiaomi.key), arrangement.home.map { it.key })
         assertEquals(listOf(aosp.key), arrangement.hidden.map { it.key })
     }
+
+    @Test fun emptyCatalogBeforeFirstScanDoesNotConsumeFirstRunDefaults() {
+        LayoutStore(context).home(emptyList())
+        val aosp = app("com.android.tv.settings")
+        val xiaomi = app("com.xiaomi.mitv.settings")
+        val layout = LayoutStore(context).arrange(listOf(aosp, xiaomi), ::folderTile)
+        assertEquals(listOf(xiaomi.key), layout.home.map { it.key })
+        assertEquals(listOf(aosp.key), layout.hidden.map { it.key })
+    }
 }

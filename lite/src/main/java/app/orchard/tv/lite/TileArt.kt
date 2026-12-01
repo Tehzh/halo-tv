@@ -180,6 +180,7 @@ object TileFactory {
     }
 
     fun fromIcon(icon: Drawable, recipe: TileRecipe? = null): Bitmap {
+        if (recipe?.extendEdges == true) return wideIconPlate(icon, W, H)
         if (recipe?.top == null && Build.VERSION.SDK_INT >= 26 && icon is AdaptiveIconDrawable && icon.foreground != null) adaptive(icon)?.let { return it }
         return plate(icon, recipe) ?: legacy(icon, recipe)
     }

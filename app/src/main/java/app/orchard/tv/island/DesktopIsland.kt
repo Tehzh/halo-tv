@@ -1,6 +1,7 @@
 package app.orchard.tv.island
 
 import android.os.SystemClock
+import android.media.session.MediaSession
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -72,6 +74,8 @@ internal fun islandOnHome(
 
 internal class IslandFocus {
     val requester = FocusRequester()
+    var panelSession by mutableStateOf<MediaSession.Token?>(null)
+    var returningFromPanel by mutableStateOf(false)
     var available = false
     private var focused = false
     private var pendingRestore = false
@@ -98,8 +102,6 @@ internal class IslandFocus {
     }
 }
 
-private data class NowPlaying(val track: IslandTrack, val artwork: ImageBitmap?)
-
 @Composable
 internal fun DesktopIsland(
     home: Boolean,
@@ -111,6 +113,7 @@ internal fun DesktopIsland(
     modifier: Modifier = Modifier,
     musicOpened: () -> Unit = {},
     widthLimit: Float = 420f,
+    mediaCallbackHandler: android.os.Handler? = null,
     placement: (Size) -> Rect? = { Rect(0f, 0f, it.width, it.height) },
     surface: () -> IslandSurface = { IslandSurface() },
 ) {
@@ -118,18 +121,33 @@ internal fun DesktopIsland(
     val app = context.applicationContext
     val options = preferences.options
     val active = home && options.enabled
-    val source = options.musicPackage?.takeIf { active && options.music }
-    var playing by remember(source) { mutableStateOf<NowPlaying?>(null) }
-    if (source != null) IslandWhileResumed(source, clear = { playing = null }) {
-        islandTracks(app, source).conflate().collectLatest { track ->
-            if (track == null) {
-                playing = null
-            } else {
-                // Show the title immediately, but never let a previous track's cover outlive it.
-                playing = NowPlaying(track, artwork = null)
-                val bitmap = withContext(Dispatchers.Default) { track.art(app, source)?.asImageBitmap() }
-                playing = NowPlaying(track, bitmap)
-            }
+    val sources = options.musicPackages.takeIf { active && options.music }.orEmpty()
+    var observed by remember(sources) { mutableStateOf(emptyList<IslandTrack>()) }
+    if (sources.isNotEmpty()) IslandWhileResumed(sources, clear = {
+        observed = emptyList()
+        focus.panelSession = null
+        focus.returningFromPanel = false
+    }) {
+        islandTracks(app, sources, mediaCallbackHandler).conflate().collect { observed = it }
+    }
+    DisposableEffect(focus) {
+        onDispose {
+            focus.panelSession = null
+            focus.returningFromPanel = false
+        }
+    }
+    val held = focus.panelSession
+    val playing = observed.forIsland(held)
+    val token = playing?.controller?.sessionToken
+    val source = playing?.controller?.packageName?.takeIf { it in sources }
+    var artwork by remember(source, token, playing?.revision) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(source, token, playing?.revision) {
+        if (playing != null && source != null) artwork = withContext(Dispatchers.Default) { playing.art(app, source)?.asImageBitmap() }
+    }
+    LaunchedEffect(held, token, active) {
+        if (held != null && (held != token || !active)) {
+            focus.returningFromPanel = active
+            focus.panelSession = null
         }
     }
 
@@ -137,41 +155,35 @@ internal fun DesktopIsland(
     var transfer by remember(transferEnabled) { mutableStateOf<IslandProgress?>(null) }
     if (transferEnabled) IslandWhileResumed(Unit, clear = { transfer = null }) {
         islandTransfers.observe().collectLatest { event ->
-            transfer = event
-            event?.remaining(SystemClock.elapsedRealtime())?.let {
-                delay(it)
-                transfer = null
-            }
+            transfer = event?.takeUnless { it.remaining(SystemClock.elapsedRealtime()) == 0L }
         }
     }
-
     val updateEnabled = active && options.updates
     var update by remember(updateEnabled) { mutableStateOf<IslandProgress?>(null) }
     if (updateEnabled) IslandWhileResumed(Unit, clear = { update = null }) {
-        val progress = IslandUpdateProgress()
-        snapshotFlow { Updates.install }.map { install ->
-            // Coalesce percentage changes while keeping every state transition.
-            if (install is Updates.Install.Downloading) {
-                val step = (install.fraction * 20).toInt()
-                Updates.Install.Downloading(step.coerceIn(0, 20) / 20f)
-            } else install
-        }.distinctUntilChanged().collectLatest { install ->
-            update = when (install) {
-                is Updates.Install.Downloading -> progress.onDownload(install.fraction)
-                Updates.Install.Ready -> progress.onReady(SystemClock.elapsedRealtime())
-                else -> null.also { progress.reset() }
-            }
-            update?.remaining(SystemClock.elapsedRealtime())?.let {
-                delay(it)
-                update = null
-                progress.reset()
+        snapshotFlow { Updates.install }.collectLatest { state ->
+            update = when (state) {
+                is Updates.Install.Downloading -> IslandProgress(IslandTask.Update, (state.fraction * 20).toInt().coerceIn(0, 20) * 5)
+                Updates.Install.Ready -> readyIslandResult(Updates.readyAt, SystemClock.elapsedRealtime())
+                else -> null
             }
         }
     }
-
-    val task = preferredTask(transfer, update)
+    // A completion received behind the music controls gets its display time after the panel closes.
+    val task = if (held == null) preferredTask(transfer, update) else null
+    // Start a full, actionable interval when a queued result finally becomes visible.
+    val resultUntil = remember(task) {
+        if (task?.finishedAt == null) 0L else SystemClock.elapsedRealtime() + IslandProgress.RESULT_MS
+    }
+    LaunchedEffect(task, held) {
+        if (task?.finishedAt != null && held == null) {
+            delay(IslandProgress.RESULT_MS)
+            if (task == transfer) transfer = null
+            if (task == update) update = null
+        }
+    }
     val title = if (!active) null else when (task?.task) {
-        null -> playing?.track?.title
+        null -> playing?.title
         IslandTask.Photos -> stringResource(if (task.finishedAt == null) R.string.island_receiving_photos else R.string.island_received_photos)
         IslandTask.Video -> stringResource(if (task.finishedAt == null) R.string.island_receiving_video else R.string.island_received_video)
         IslandTask.Update -> stringResource(if (task.finishedAt == null) R.string.island_downloading else R.string.island_update_ready)
@@ -179,10 +191,11 @@ internal fun DesktopIsland(
     val progress = task?.percent?.let { stringResource(R.string.island_percent, it) }
     val canOpen = task?.finishedAt != null || task == null && playing != null
     val cover = if (options.position == IslandPosition.LowerLeft) 24f else 22f
-    val area = if (title != null) {
-        placement(islandContentSize(title, progress, options.position, cover, canOpen, widthLimit))
-    } else null
-    val actionable = area != null && canOpen
+    val wanted = title?.let { islandContentSize(it, progress, options.position, cover, canOpen, widthLimit) }
+    val place by rememberUpdatedState(placement)
+    val area = remember(wanted) { androidx.compose.runtime.derivedStateOf { wanted?.let(place) } }
+    val extent by remember(area) { androidx.compose.runtime.derivedStateOf { area.value?.size } }
+    val actionable = extent != null && canOpen
     val stillAvailable by rememberUpdatedState(actionable)
     val returnFocus by rememberUpdatedState(restoreFocus)
     val stillHome by rememberUpdatedState(home)
@@ -195,37 +208,59 @@ internal fun DesktopIsland(
         }
     }
 
-    if (area == null || title == null) return
+    val windowFocused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focus.returningFromPanel, actionable, windowFocused, home) {
+        if (focus.returningFromPanel && windowFocused) {
+            if (home && actionable) {
+                withFrameNanos { }
+                runCatching { focus.requester.requestFocus() }
+            } else if (home) returnFocus()
+            focus.returningFromPanel = false
+        }
+    }
+    if (held != null && held == token && active && source != null) {
+        IslandMusicPanel(playing, artwork, source) {
+            focus.returningFromPanel = true
+            focus.panelSession = null
+        }
+    }
+    val size = extent ?: return
+    if (title == null) return
     val material = surface()
     val glyph = when (task?.task) {
         IslandTask.Photos -> Glyph.Photo
         IslandTask.Video, null -> Glyph.Play
         IslandTask.Update -> Glyph.Download
     }
-    val artwork = playing?.artwork.takeIf { task == null }
+    val coverArt = artwork.takeIf { task == null }
     val shape = RoundedCornerShape(percent = 50)
-    val coverSize = minOf(cover, area.height - 14f).dp
+    val coverSize = minOf(cover, size.height - 14f).dp
     Pressable(
         enabled = actionable,
         focusedScale = 1f,
         focusRequester = focus.requester,
-        modifier = modifier.absoluteOffset(x = area.left.dp, y = area.top.dp)
+        modifier = modifier.absoluteOffset {
+            val position = area.value
+            if (position == null) androidx.compose.ui.unit.IntOffset.Zero
+            else androidx.compose.ui.unit.IntOffset(position.left.dp.roundToPx(), position.top.dp.roundToPx())
+        }
             .focusProperties { down = downTarget }
             .onFocusChanged { focus.onFocus(it.isFocused, stillAvailable) },
+        onLongClick = if (task == null && token != null) ({ focus.panelSession = token }) else null,
         onClick = {
             when {
                 task != null && task.finishedAt != null &&
-                    (task.remaining(SystemClock.elapsedRealtime()) ?: 0L) > 0L &&
+                    SystemClock.elapsedRealtime() < resultUntil &&
                     (task.task != IslandTask.Update || Updates.install == Updates.Install.Ready) -> openTask(task.task)
                 task == null && source != null -> playing?.let {
-                    if (openIslandMusic(context, source, it.track.controller)) musicOpened()
+                    if (openIslandMusic(context, source, it.controller)) musicOpened()
                 }
             }
         },
     ) { state ->
         val fg = if (state.focused) Color(0xFF192331) else Color.White
         Row(
-            Modifier.width(area.width.dp).height(area.height.dp).clip(shape)
+            Modifier.width(size.width.dp).height(size.height.dp).clip(shape)
                 .islandMaterial(material, area, state.focused)
                 .border(if (state.focused) 2.dp else 1.dp,
                     if (state.focused) Color(0xFF79C8FF) else Color(0x50FFFFFF), shape)
@@ -234,7 +269,7 @@ internal fun DesktopIsland(
             horizontalArrangement = Arrangement.spacedBy(IslandGap.dp),
         ) {
             Box(Modifier.size(cover.dp), contentAlignment = Alignment.Center) {
-                if (artwork != null) Image(artwork, null, Modifier.size(coverSize).clip(RoundedCornerShape(5.dp)), contentScale = ContentScale.Crop)
+                if (coverArt != null) Image(coverArt, null, Modifier.size(coverSize).clip(RoundedCornerShape(5.dp)), contentScale = ContentScale.Crop)
                 else GlyphIcon(glyph, fg, minOf(17.dp, coverSize))
             }
             BasicText(title, Modifier.weight(1f), style = Type.Body.copy(color = fg),

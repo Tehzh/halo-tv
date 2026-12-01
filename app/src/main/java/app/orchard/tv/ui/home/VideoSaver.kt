@@ -16,6 +16,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
@@ -48,7 +49,7 @@ import kotlinx.coroutines.withContext
  * other wallpaper, all the videos shuffled.
  */
 @Composable
-internal fun VideoSaver(steps: SharedFlow<Int>, leaving: Boolean = false, onUnavailable: () -> Unit) {
+internal fun VideoSaver(steps: SharedFlow<Int>, startingPicture: ImageBitmap?, leaving: Boolean = false, onUnavailable: () -> Unit) {
     val context = LocalContext.current
     val wallpaper = remember { Wallpapers.isVideo() && !LocalSaverSelection.single(context, true) &&
         (Wallpapers.selectedId == Wallpapers.VIDEOS || Wallpapers.items.count { it.kind == app.orchard.tv.wallpaper.WallpaperKind.Video } <= 1) }
@@ -58,7 +59,7 @@ internal fun VideoSaver(steps: SharedFlow<Int>, leaving: Boolean = false, onUnav
             LocalSaverSelection.filter(context, true, (if (wallpaper) Wallpapers.videoFilms() else emptyList()).ifEmpty { ScreensaverVideos.all(context).shuffled() }) { it.id }
         }
     }
-    LocalFilms(films, start, follows = wallpaper, leaving, steps, onUnavailable)
+    LocalFilms(films, start, startingPicture, follows = wallpaper, leaving, steps, onUnavailable)
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -66,6 +67,7 @@ internal fun VideoSaver(steps: SharedFlow<Int>, leaving: Boolean = false, onUnav
 private fun LocalFilms(
     films: List<ScreensaverVideo>?,
     start: Pair<String, Long>?,
+    startingPicture: ImageBitmap?,
     /** Over the owner's video wallpaper: Home comes back on where this got to. */
     follows: Boolean,
     leaving: Boolean,
@@ -211,7 +213,14 @@ private fun LocalFilms(
             },
             onRelease = { player.clearVideoSurfaceView(it.surface) },
         )
+        if (!playing && shown.isEmpty() && startingPicture != null) SaverPoster(startingPicture)
     }
+}
+
+@Composable
+internal fun SaverPoster(picture: ImageBitmap) {
+    androidx.compose.foundation.Image(picture, contentDescription = null, modifier = Modifier.fillMaxSize(),
+        contentScale = androidx.compose.ui.layout.ContentScale.Crop)
 }
 
 /** The first picture of where the screensaver is, once its film has settled. */
